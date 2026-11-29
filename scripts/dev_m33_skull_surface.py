@@ -160,7 +160,7 @@ def score(case: str) -> None:
     # MRI-only disagreement between the two candidate surfaces (same vertex order).
     gap_mm = np.linalg.norm(net_mesh.vertices.xyz - ideas_mesh.vertices.xyz, axis=1) * 1000.0
     moved_mm = np.linalg.norm(xyz - inner.vertices.xyz, axis=1) * 1000.0
-    write_json(
+    choice_record = (
         choice,
         {
             "case": case,
@@ -176,7 +176,11 @@ def score(case: str) -> None:
     m = dict(meshes)
     m["inner_skull"] = net_mesh
     masks = {b: mask_volume(voxelize(v, like), like, boundary=b) for b, v in m.items()}
-    write_json(out, {"case": case, "scores": score_case(m, masks, truth, region)})
+    scores = score_case(m, masks, truth, region)
+    # Choice record last and only if missing, so a case that crashed mid-way can be re-run.
+    if not choice.exists():
+        write_json(*choice_record)
+    write_json(out, {"case": case, "scores": scores})
 
 
 def _sample_pred(pred: np.ndarray, affine: np.ndarray, xyz: np.ndarray) -> np.ndarray:
