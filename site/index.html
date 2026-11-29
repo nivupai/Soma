@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Soma Head Models</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Soma builds skull and scalp surfaces from a 1 mm T1 MRI and measures them against CT. Results, method and what is still being tested.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow">Soma · research prototype</p>
+      <h1>Skull and scalp from MRI, checked against CT.</h1>
+      <p class="lede">EEG source models need the shape of the skull, and the skull is nearly invisible on MRI. Soma builds the inner skull, outer skull and scalp from a single 1&nbsp;mm T1 scan, then measures every surface against the bone in a paired CT.</p>
+      <p class="status" id="status-note">Loading results…</p>
+    </div>
+    <figure class="hero-fig" aria-label="Diagram of the three surfaces Soma estimates">
+      <svg viewBox="0 0 320 230" role="img" aria-labelledby="layers-title">
+        <title id="layers-title">Cross-section of a head showing the scalp, outer skull and inner skull surfaces</title>
+        <ellipse cx="112" cy="115" rx="100" ry="96" class="ly-scalp"></ellipse>
+        <ellipse cx="112" cy="115" rx="88" ry="84" class="ly-bone"></ellipse>
+        <ellipse cx="112" cy="115" rx="74" ry="70" class="ly-csf"></ellipse>
+        <ellipse cx="112" cy="117" rx="63" ry="58" class="ly-brain"></ellipse>
+        <circle cx="188" cy="53" r="2.5" class="ly-dot"></circle>
+        <polyline points="188,53 214,40 232,40" class="ly-lead"></polyline>
+        <text x="236" y="44" class="ly-lbl">scalp</text>
+        <circle cx="200" cy="115" r="2.5" class="ly-dot"></circle>
+        <polyline points="200,115 232,115" class="ly-lead"></polyline>
+        <text x="236" y="119" class="ly-lbl">outer skull</text>
+        <circle cx="176" cy="150" r="2.5" class="ly-dot"></circle>
+        <polyline points="176,150 214,188 232,188" class="ly-lead"></polyline>
+        <text x="236" y="192" class="ly-lbl">inner skull</text>
+      </svg>
+    </figure>
+  </div>
+</header>
+
+<main>
+  <section class="wrap" id="results" aria-labelledby="results-h">
+    <div class="sec-head">
+      <h2 id="results-h">Where it stands</h2>
+      <p>Mean distance from each estimated surface to the CT surface, in millimetres. The dashed mark is the accuracy bar each surface must meet.</p>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <div class="legend-row" id="evidence-legend"></div>
+  </section>
+
+  <section class="wrap" id="method" aria-labelledby="method-h">
+    <div class="sec-head">
+      <h2 id="method-h">How it works</h2>
+      <p>Every step runs on the MRI alone. CT is used only to train the correction and to score the result.</p>
+    </div>
+    <ol class="pipeline">
+      <li><span class="step-k">Input</span><strong>1 mm T1 MRI</strong><span>Brain-protocol scan, bias-corrected and conformed.</span></li>
+      <li><span class="step-k">Segment</span><strong>SynthSeg 2.0</strong><span>Brain tissue and intracranial boundary, adopted after a sealed comparison.</span></li>
+      <li><span class="step-k">Surfaces</span><strong>FreeSurfer watershed</strong><span>Inner skull, outer skull and scalp, shifted by offsets calibrated against CT.</span></li>
+      <li><span class="step-k">Correct</span><strong>Learned inner skull</strong><span>A gradient-boosted model reads the MRI profile at each vertex and predicts how far the CT inner skull lies.</span></li>
+      <li><span class="step-k">Use</span><strong>EEG head model</strong><span>Three-layer BEM at mesh level 4 or finer, sources kept 1 mm inside the skull.</span></li>
+    </ol>
+  </section>
+
+  <section class="wrap" id="sealed" aria-labelledby="sealed-h">
+    <div class="sec-head">
+      <h2 id="sealed-h">Sealed held-out test</h2>
+      <p id="sealed-sub"></p>
+    </div>
+    <div class="two-col">
+      <figure class="panel">
+        <figcaption><strong>Error against the bar</strong><span>Mean |distance| with 95% interval</span></figcaption>
+        <div class="chart" id="chart-bars"></div>
+      </figure>
+      <figure class="panel">
+        <figcaption><strong>By scanning centre</strong><span>Mean |distance|, mm</span></figcaption>
+        <div class="table-scroll"><table class="data" id="table-centre"></table></div>
+        <p class="note" id="sealed-note"></p>
+      </figure>
+    </div>
+  </section>
+
+  <section class="wrap" id="inner" aria-labelledby="inner-h">
+    <div class="sec-head">
+      <h2 id="inner-h">Improving the inner skull</h2>
+      <p id="inner-sub"></p>
+    </div>
+    <div class="two-col">
+      <figure class="panel">
+        <figcaption><strong>Change against v3.2</strong><span>Mean |distance| difference, mm, with 95% interval. Left is better.</span></figcaption>
+        <div class="chart" id="chart-delta"></div>
+      </figure>
+      <figure class="panel">
+        <figcaption><strong>All models</strong><span>Inner skull, mm</span></figcaption>
+        <div class="table-scroll"><table class="data" id="table-models"></table></div>
+        <p class="note" id="inner-note"></p>
+      </figure>
+    </div>
+  </section>
+
+  <section class="wrap" id="record" aria-labelledby="record-h">
+    <div class="sec-head">
+      <h2 id="record-h">Full record</h2>
+      <p>Every test run so far, including the ones that failed or could not answer the question.</p>
+    </div>
+    <ol class="record" id="record-list"></ol>
+  </section>
+
+  <section class="wrap" id="scope" aria-labelledby="scope-h">
+    <div class="two-col">
+      <div>
+        <div class="sec-head">
+          <h2 id="scope-h">Scope and limits</h2>
+        </div>
+        <ul class="scope" id="scope-list"></ul>
+      </div>
+      <figure class="panel shot">
+        <img src="img/explorer-overview.png" alt="Soma Explorer overview screen, a local workstation for EEG, MRI and source models" loading="lazy" width="1600" height="1000">
+        <figcaption><strong>Soma Explorer</strong><span>The local workstation that ships with the toolkit.</span></figcaption>
+      </figure>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p><a href="https://github.com/nivupai/Soma">Source on GitHub</a> · Results updated <span id="updated">–</span> · <span id="license"></span></p>
+</footer>
+
+<div class="tip" id="tip" role="status" hidden></div>
+<script src="assets/site.js"></script>
+</body>
+</html>
