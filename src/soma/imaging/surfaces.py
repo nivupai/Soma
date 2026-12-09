@@ -10,6 +10,13 @@ from soma.geometry import Frame, Points
 from soma.imaging.segmentation import require_labels
 from soma.imaging.volumes import Volume
 
+# Iso-level for binary masks. Exactly 0.5 ties with the 0.5 saddle value of every ambiguous
+# (checkerboard) cube face, so neighbouring cubes resolve the same face differently and the
+# result has non-manifold edges and duplicate faces (seen on real T1 scalp masks). A level just
+# below 0.5 resolves every ambiguity the same way (diagonal foreground voxels join), which keeps
+# the surface a closed 2-manifold; it moves vertices outward by only 0.001 voxel.
+BINARY_ISO_LEVEL = 0.499
+
 
 @dataclass(frozen=True)
 class Mesh:
@@ -35,7 +42,10 @@ def extract_surface(volume: Volume, *, label: int = 1) -> Mesh:
     if any(np.take(mask, i, axis=axis).any() for axis in range(3) for i in (0, -1)):
         raise ValueError("Mask touches image boundary; surface may be clipped/open")
     vertices, faces, _, _ = marching_cubes(
-        mask.astype(np.float32), level=0.5, gradient_direction="descent", allow_degenerate=False
+        mask.astype(np.float32),
+        level=BINARY_ISO_LEVEL,
+        gradient_direction="descent",
+        allow_degenerate=False,
     )
     xyz = volume.grid.to_world(vertices).xyz
     # Marching-cubes winding may be inward and affine reflections reverse it.
@@ -53,7 +63,7 @@ def extract_surface(volume: Volume, *, label: int = 1) -> Mesh:
             "source_grid": volume.geometry(),
             "source_metadata": volume.metadata,
             "label": label,
-            "method": "skimage.marching_cubes_0.5",
+            "method": "skimage.marching_cubes_0.499",
             "orientation": "positive_total_signed_volume; component orientation checked separately",
             "units": "m",
         },

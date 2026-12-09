@@ -202,3 +202,22 @@ def test_label_mask_negative_inputs():
         process_mask(Volume(np.full((3, 3, 3), 2, dtype=np.uint8), v.affine_m, "labels"))
     with pytest.raises(ValueError):
         threshold_mask(v)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_extract_surface_is_manifold_on_ambiguous_masks(seed):
+    # Diagonal-only voxel contacts make checkerboard cube faces; at iso-level 0.5 these
+    # produced non-manifold edges and duplicate faces on real scalp masks.
+    rng = np.random.default_rng(seed)
+    data = np.zeros((14, 14, 14), np.uint8)
+    data[2:-2, 2:-2, 2:-2] = rng.random((10, 10, 10)) < 0.55
+    data[4:10, 4:10, 4:10] = 1  # one core so the largest component is substantial
+    largest = process_mask(
+        Volume(data, np.diag([0.001] * 3 + [1]), "labels"), largest_component=True
+    )
+    q = mesh_quality(extract_surface(largest), self_intersections=False)
+    assert q["boundary_edges"] == 0
+    assert q["nonmanifold_edges"] == 0
+    assert q["nonmanifold_vertices"] == 0
+    assert q["duplicate_faces"] == 0
+    assert q["inconsistent_oriented_edges"] == 0
