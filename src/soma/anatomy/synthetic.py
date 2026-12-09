@@ -1,5 +1,6 @@
 """Known nested-sphere BEMs and an independent analytical conductor reference."""
 
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,20 @@ from soma.geometry import Frame, Transform
 from soma.source.noise import average_projector
 
 
+def _fused_norm(point: Any) -> float:
+    """Euclidean norm of a 3-vector, bitwise identical on every CPU.
+
+    ``np.linalg.norm`` on a 1-D vector calls BLAS ``ddot``, whose rounding depends on the
+    kernel OpenBLAS picks at runtime (AVX-512 on Intel, AVX2 on AMD). A one-ulp change in
+    an icosphere vertex is enough to change Gmsh's interior mesh. This evaluates the same
+    fused chain the archived Intel/AVX-512 reports used, fma(z, z, fma(y, y, x * x)), with
+    exact rational arithmetic and one correctly rounded result per fused step.
+    """
+    x, y, z = (Fraction(float(c)) for c in point)
+    inner = float(y * y + Fraction(float(x * x)))
+    return float(np.sqrt(float(z * z + Fraction(inner))))
+
+
 def _subdivide(vertices: Any, faces: Any) -> tuple[Any, Any]:
     cache: dict[tuple[int, ...], int] = {}
     points = vertices.tolist()
@@ -22,7 +37,7 @@ def _subdivide(vertices: Any, faces: Any) -> tuple[Any, Any]:
         key = tuple(sorted((int(i), int(j))))
         if key not in cache:
             point = vertices[i] + vertices[j]
-            point /= np.linalg.norm(point)
+            point /= _fused_norm(point)
             cache[key] = len(points)
             points.append(point.tolist())
         return cache[key]
