@@ -223,3 +223,17 @@ def test_write_binary_mask_and_int64_with_explicit_nifti_version(tmp_path, versi
         loaded = load_nifti(path, kind="labels")
         assert np.array_equal(loaded.array(), data)
         assert loaded.metadata["nifti_class"] == f"Nifti{version}Image"
+
+
+def test_singleton_4d_is_read_as_3d(tmp_path):
+    p = tmp_path / "4d1.nii"
+    image = nib.Nifti1Image(np.arange(60.0).reshape(3, 4, 5, 1), np.eye(4))
+    image.header.set_xyzt_units("mm")
+    nib.save(image, p)
+    v = load_nifti(p)
+    assert v.shape == (3, 4, 5)
+    assert_allclose(v.array(), np.arange(60.0).reshape(3, 4, 5))
+    assert v.metadata["selected_frame"] == 0
+    assert "singleton_4d_frame_selected" in v.metadata["diagnostics"]
+    with pytest.raises(ValueError):
+        load_nifti(p, frame=1)

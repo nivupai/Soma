@@ -5,6 +5,17 @@ lived in the README are preserved in [docs/MILESTONES.md](docs/MILESTONES.md).
 
 ## Unreleased
 
+### Fix: manifold scalp surfaces and single-volume 4D NIfTI
+
+- `extract_surface` now runs marching cubes at iso-level 0.499 instead of exactly 0.5 on
+  binary masks. At 0.5 every ambiguous (checkerboard) cube face ties with the iso-level and
+  neighbouring cubes stitch it inconsistently; on real T1 scalp masks (IBSR_02) this left 39
+  non-manifold edges and 26 duplicate faces. Vertices move by 0.001 voxel. All 69 T1-baseline
+  surfaces of the 18 IBSR + 5 MRBrainS cases now pass `mesh_quality`, including the
+  self-intersection check.
+- `load_nifti` reads a 4D file whose 4th dimension is 1 as 3D (frame 0) and records the
+  `singleton_4d_frame_selected` diagnostic; multi-volume 4D still needs an explicit frame.
+
 - Documentation only: README rewritten as a product front page; prior README
   milestone announcements moved verbatim to `docs/MILESTONES.md`; new
   `docs/DATA_POLICY.md` dataset inventory. No scientific code changed.

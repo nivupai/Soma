@@ -43,6 +43,10 @@ def load_nifti(
         )
         if path.stat().st_size < expected_bytes:
             raise ValueError("Header shape/dtype exceed the available NIfTI file data")
+    # A 4D file with a single volume (e.g. IBSR, shape x*y*z*1) is a 3D image: select it.
+    singleton_frame = image.ndim == 4 and image.shape[3] == 1 and frame is None
+    if singleton_frame:
+        frame = 0
     if image.ndim not in (3, 4) or (image.ndim == 4 and frame is None):
         raise ValueError("Select a frame explicitly for 4D anatomical input")
     if frame is not None and (image.ndim != 4 or not 0 <= frame < image.shape[3]):
@@ -99,6 +103,8 @@ def load_nifti(
     pixdim = np.asarray(header.get_zooms()[:3]) * factor
     if not np.allclose(np.linalg.norm(a[:3, :3], axis=0), pixdim, atol=1e-7, rtol=1e-4):
         diagnostics.append("selected_affine_spacing_differs_from_pixdim")
+    if singleton_frame:
+        diagnostics.append("singleton_4d_frame_selected")
     metadata = {
         "source_path": str(path.resolve()),
         "source_sha256": sha256(path),
