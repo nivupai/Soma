@@ -1,5 +1,6 @@
 """Known nested-sphere BEMs and an independent analytical conductor reference."""
 
+import platform
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -13,16 +14,22 @@ from soma.anatomy.surfaces import ConductorSurfaces
 from soma.geometry import Frame, Transform
 from soma.source.noise import average_projector
 
+_X86_64 = platform.machine().lower() in ("x86_64", "amd64")
+
 
 def _fused_norm(point: Any) -> float:
-    """Euclidean norm of a 3-vector, bitwise identical on every CPU.
+    """Euclidean norm of a 3-vector that does not depend on the runtime BLAS kernel.
 
-    ``np.linalg.norm`` on a 1-D vector calls BLAS ``ddot``, whose rounding depends on the
-    kernel OpenBLAS picks at runtime (AVX-512 on Intel, AVX2 on AMD). A one-ulp change in
-    an icosphere vertex is enough to change Gmsh's interior mesh. This evaluates the same
-    fused chain the archived Intel/AVX-512 reports used, fma(z, z, fma(y, y, x * x)), with
-    exact rational arithmetic and one correctly rounded result per fused step.
+    ``np.linalg.norm`` on a 1-D vector calls BLAS ``ddot``. On x86_64, OpenBLAS picks
+    its kernel at runtime (AVX-512 on Intel, AVX2 on AMD) and the two round differently
+    by one ulp, which is enough to change Gmsh's interior mesh. There we evaluate the
+    fused chain the archived Intel/AVX-512 reports used, fma(z, z, fma(y, y, x * x)),
+    with exact rational arithmetic and one correctly rounded result per fused step.
+    Other machines (macOS arm64 with Accelerate) have one fixed kernel whose archived
+    results differ from that chain, so they keep ``np.linalg.norm``.
     """
+    if not _X86_64:
+        return float(np.linalg.norm(point))
     x, y, z = (Fraction(float(c)) for c in point)
     inner = float(y * y + Fraction(float(x * x)))
     return float(np.sqrt(float(z * z + Fraction(inner))))

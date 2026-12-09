@@ -8,9 +8,14 @@ import sys
 import numpy as np
 import pytest
 
+from soma.anatomy import synthetic
 from soma.anatomy.synthetic import _fused_norm, sphere_mesh
 
-# Bytes of the archived Linux (Intel AVX-512) and macOS native mesh-grid inputs.
+pytestmark = pytest.mark.skipif(
+    not synthetic._X86_64, reason="pinned bytes are the archived x86_64 Linux inputs"
+)
+
+# Bytes of the archived Linux x86_64 (Intel AVX-512) native mesh-grid inputs.
 EXPECTED = {
     1: "0f37bb55b27c88547f3b47906aa1cec0bdaa282a323645cf26b40b8b17ce1add",
     2: "21f03cbd5be23859726400b7b4de8c10294cb1db65614fd47e1bcfc2aed67003",

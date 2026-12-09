@@ -240,19 +240,6 @@ jobs:
       - run: python scripts/compare_fem_references.py reports/platforms --output reports/fem-reference-comparison.json
       - run: python -m scripts.compare_prior_calibration reports/platforms --output reports/inverse-prior-comparison.json
       - run: python -m scripts.compare_mri_head_models reports/platforms --output reports/mri-head-model-comparison.json
-      - name: TEMP diagnostic - native lead vs archived record per platform
-        if: always()
-        run: |
-          python - <<'PY'
-          import json, glob, numpy as np
-          sig = json.load(open("configs/native-mesh-disagreement-v1.json"))
-          for path in sorted(glob.glob("reports/platforms/*/mesh-grid-synthetic.json")):
-              r = json.load(open(path)); e = r["environment"]
-              key = f"{e['system']}-{e['machine']}-" + ".".join(e["python"].split(".")[:2])
-              h = json.load(open(sig["historical_reports"][key]["path"]))
-              d = np.abs(np.array(r["lead"]) - np.array(h["lead"])).max()
-              print(path, key, "max|lead-archived| =", d, "min_mean_ratio same:", r["min_mean_ratio"] == h["min_mean_ratio"])
-          PY
       - name: Report native Gmsh scientific FAIL under prospective release policy v1
         run: python -m scripts.report_native_mesh_diagnostic reports/platforms --output reports/native-mesh-diagnostic.json --github-summary
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
