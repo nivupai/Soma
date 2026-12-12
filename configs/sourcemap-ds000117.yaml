@@ -1,0 +1,23 @@
+# MRI + EEG source-map demo on OpenNeuro ds000117 (Wakeman & Henson face recognition, CC0).
+# Every key is optional; defaults live in src/soma/sourcemap/config.py.
+# ${SOMA_CHECKOUT} is the Soma checkout that holds the trained M33 skull models (ignored
+# reports/ folder); set it before running:  SOMA_CHECKOUT=$PWD soma sourcemap run --config ...
+subject: sub-01
+bids_root: /Volumes/YOTUO/soma-data/ds000117
+subjects_dir: /Volumes/YOTUO/soma-data/ds000117/derivatives/freesurfer
+output: /Volumes/YOTUO/soma-data/ds000117/soma-sourcemap
+skull:
+  fold_models:
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-A.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-B.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-C.pkl
+  fallback_model: ${SOMA_CHECKOUT}/reports/milestone33/skull-dev-crop/refine-model-v3.2-final.pkl
+eeg:
+  runs: [1, 2]
+inverse:
+  method: dSPM
+  window_s: [0.13, 0.20]
+regions:
+  atlases: [aparc, schaefer200, schaefer400]
+uncertainty:
+  draws: 20
