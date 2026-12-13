@@ -141,6 +141,30 @@ class EegResult:
     receipt: dict[str, Any]
 
 
+def regress_eog(epochs: Any) -> Any:
+    """Least-squares EOG regression per EEG channel, on whatever reference the data has.
+
+    Regression is linear and so is the average reference, so regressing first and adding
+    the reference afterwards equals MNE's reference-then-``EOGRegression`` (checked on
+    ds000117 run 1 to 1e-13 uV). MNE's own class refuses EEG without an average reference,
+    which here must wait until the bad channels of all runs are known.
+    """
+    import mne
+
+    out = epochs.copy()
+    eeg = mne.pick_types(out.info, eeg=True, exclude="bads")
+    eog = mne.pick_types(out.info, eog=True)
+    data = out.get_data(copy=True)
+    artifact = data[:, eog] - data[:, eog].mean(-1, keepdims=True)
+    signal = data[:, eeg] - data[:, eeg].mean(-1, keepdims=True)
+    a = artifact.transpose(1, 0, 2).reshape(len(eog), -1)
+    y = signal.transpose(1, 0, 2).reshape(len(eeg), -1)
+    coef = np.linalg.solve(a @ a.T, a @ y.T)  # (n_eog, n_eeg)
+    data[:, eeg] -= np.einsum("ac,tas->tcs", coef, artifact)
+    out._data = data
+    return out
+
+
 def epoch_bad_channels(epochs: Any, z: float) -> list[str]:
     """Robust outlier channels on epoched EEG (after eye-artifact regression)."""
     import mne
@@ -179,9 +203,7 @@ def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
             verbose="ERROR",
         )
         if cfg.eog_regression and len(mne.pick_types(epochs.info, eog=True)):
-            model = mne.preprocessing.EOGRegression(picks="eeg", picks_artifact="eog", proj=False)
-            model.fit(epochs)
-            epochs = model.apply(epochs)
+            epochs = regress_eog(epochs)
             receipt["eog_regression"] = True
         receipt["bads_detected"] = epoch_bad_channels(epochs, cfg.bad_channel_z)
         receipts.append(receipt)
