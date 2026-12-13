@@ -47,4 +47,82 @@ def show_config(
     typer.echo(json.dumps(load_config(config).as_dict(), indent=2, default=str))
 
 
-__all__ = ["app"]
+@app.command("batch")
+def batch_command(
+    config: Annotated[Path | None, typer.Option(help="YAML config")] = None,
+    subjects: Annotated[
+        str, typer.Option(help="Comma list or range, e.g. sub-01,sub-02 or 1-16")
+    ] = "1-16",
+    dataset: Annotated[str, typer.Option(help="OpenNeuro dataset id")] = "ds000117",
+    lock_dir: Annotated[
+        Path | None, typer.Option(help="Shared heavy-job lock (default <bids parent>/locks)")
+    ] = None,
+    recon_threads: Annotated[int, typer.Option(help="recon-all -threads")] = 4,
+    recon_extra: Annotated[str, typer.Option(help="Extra recon-all flags")] = "-no-v8",
+    figures: Annotated[bool, typer.Option(help="Render figures")] = True,
+    group: Annotated[bool, typer.Option(help="Run the group test at the end")] = True,
+) -> None:
+    """Download, recon-all and run every subject (resumable), then the group map."""
+    from soma.sourcemap.batch import run_batch
+    from soma.sourcemap.config import load_config
+
+    cfg = load_config(config)
+    result = run_batch(
+        cfg,
+        parse_subjects(subjects),
+        dataset=dataset,
+        lock_dir=lock_dir,
+        recon_threads=recon_threads,
+        recon_extra=recon_extra,
+        make_figures=figures,
+        group=group,
+    )
+    typer.echo(json.dumps(result.get("group", {}), indent=2))
+
+
+@app.command("group")
+def group_command(
+    config: Annotated[Path | None, typer.Option(help="YAML config")] = None,
+    subjects: Annotated[str, typer.Option(help="Comma list or range")] = "1-16",
+    figures: Annotated[bool, typer.Option(help="Render figures")] = True,
+) -> None:
+    """Group test over the subjects that have finished (needs at least 3)."""
+    from soma.sourcemap.config import expand, load_config
+    from soma.sourcemap.group import run_group
+    from soma.sourcemap.group_figures import group_figures
+
+    cfg = load_config(config)
+    root = expand(cfg.output)
+    result = run_group(root, parse_subjects(subjects), list(cfg.regions.atlases))
+    if figures:
+        group_figures(result, root / "group" / "figures", cfg)
+    typer.echo(
+        json.dumps(
+            {
+                "subjects": result["subjects"],
+                "missing": result["missing"],
+                "significant_fwe": {
+                    a: sorted(n for n, v in r["regions"].items() if v["p_fwe"] < r["alpha"])
+                    for a, r in result["atlases"].items()
+                },
+            },
+            indent=2,
+        )
+    )
+
+
+def parse_subjects(text: str) -> list[str]:
+    """``1-16`` -> sub-01..sub-16; ``sub-01,3`` -> sub-01, sub-03."""
+    out: list[str] = []
+    for part in (p.strip() for p in text.split(",") if p.strip()):
+        if "-" in part and not part.startswith("sub-"):
+            lo, hi = (int(x) for x in part.split("-", 1))
+            out.extend(f"sub-{i:02d}" for i in range(lo, hi + 1))
+        elif part.startswith("sub-"):
+            out.append(part)
+        else:
+            out.append(f"sub-{int(part):02d}")
+    return list(dict.fromkeys(out))
+
+
+__all__ = ["app", "parse_subjects"]

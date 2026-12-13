@@ -1,0 +1,21 @@
+# Group run of the source-map pipeline on all 16 ds000117 subjects (all six runs each).
+#   SOMA_CHECKOUT=$PWD soma sourcemap batch --config configs/sourcemap-ds000117-group.yaml
+# Output goes to its own folder so the two-run sub-01 demo stays as it is.
+bids_root: /Volumes/YOTUO/soma-data/ds000117
+subjects_dir: /Volumes/YOTUO/soma-data/ds000117/derivatives/freesurfer
+output: /Volumes/YOTUO/soma-data/ds000117/soma-sourcemap-group
+skull:
+  fold_models:
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-A.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-B.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-C.pkl
+  fallback_model: ${SOMA_CHECKOUT}/reports/milestone33/skull-dev-crop/refine-model-v3.2-final.pkl
+eeg:
+  runs: [1, 2, 3, 4, 5, 6]
+inverse:
+  method: dSPM
+  window_s: [0.13, 0.20]
+regions:
+  atlases: [aparc, schaefer200, schaefer400]
+uncertainty:
+  draws: 20

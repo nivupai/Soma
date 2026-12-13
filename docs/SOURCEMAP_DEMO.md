@@ -53,3 +53,23 @@ holds every number, `regions.json` the per-region values and their uncertainty.
 - Most electrodes sit ~2 mm inside the modelled scalp after coregistration; the digitized
   ear-to-ear distance (149 mm) is shorter than on the scan (157 mm). MNE projects electrodes onto
   the scalp, so this is reported, not tuned away.
+
+## Group run (all 16 subjects)
+
+```bash
+SOMA_CHECKOUT=$PWD soma sourcemap batch --config configs/sourcemap-ds000117-group.yaml --subjects 1-16
+```
+
+For each subject the batch downloads the T1 and all six runs from the public OpenNeuro bucket
+(about 5.3 GB per subject, so about 84 GB for all 16), runs FreeSurfer `recon-all -no-v8`, then
+the full pipeline. Every step is resumable, and a failing subject is recorded in
+`batch-status.json` and skipped. recon-all and the pipeline take a machine-wide lock
+(`<bids parent>/locks/heavy-job.lock`, a directory with `owner.json`), so other heavy jobs on the
+same machine can wait their turn by taking the same lock.
+
+`soma sourcemap group` (also run at the end of the batch) compares faces and scrambled source
+strength per atlas region across subjects with a paired, exact sign-flip permutation test
+(family-wise corrected with max-|t|, and FDR). dSPM magnitudes are positive, so the contrast map
+itself is shown as a group mean, not tested against zero. The test is repeated with every
+subject's head-model draw `k`, and each region reports in what share of head models it stays
+significant. Output: `group/group.json` and `group/figures/`.

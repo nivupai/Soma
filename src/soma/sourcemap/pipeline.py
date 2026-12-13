@@ -113,7 +113,9 @@ def stage_uncertainty(
     base_values = baseline.window_values[MAP_CONDITION]
     region_draws, value_draws, receipts = [], [], []
     for k in range(cfg.draws):
-        path = folder / f"draw-v2-{k:03d}.json"  # v2: dropped sources are NaN
+        # v3: dropped sources are NaN, and each condition's region values are kept for the
+        # group-level faces vs scrambled test
+        path = folder / f"draw-v3-{k:03d}.json"
         if path.exists():
             saved = json.loads(path.read_text())
         else:
@@ -140,6 +142,9 @@ def stage_uncertainty(
             )
             saved = {
                 "values": values.tolist(),
+                "condition_regions": condition_regions(
+                    result, base_vertices, baseline, atlases, morph, config.subject
+                ),
                 "missing_sources": missing,
                 "skull_conductivity": sigma[1],
                 "nesting": nest,
@@ -153,8 +158,33 @@ def stage_uncertainty(
                 values, base_vertices, atlases, morph, config.subject, fill=base_values
             )
         )
-        receipts.append({k: v for k, v in saved.items() if k != "values"})
+        receipts.append(
+            {k: v for k, v in saved.items() if k not in ("values", "condition_regions")}
+        )
     return region_draws, value_draws, receipts
+
+
+def condition_regions(
+    result: Any,
+    base_vertices: list[Any],
+    baseline: Any,
+    atlases: list[Any],
+    morph: Any,
+    subject: str,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Region values of every condition except the contrast (faces, scrambled, ...)."""
+    out = {}
+    for name, values in result.window_values.items():
+        if name == MAP_CONDITION:
+            continue
+        base = baseline.window_values[name]
+        aligned, _ = align(
+            values, result.stcs[name].vertices, base_vertices, np.full(len(base), np.nan)
+        )
+        out[name] = regions.all_region_values(
+            aligned, base_vertices, atlases, morph, subject, fill=base
+        )
+    return out
 
 
 def compare_regions(
@@ -314,6 +344,12 @@ def run(config: SourceMapConfig, *, make_figures: bool = True) -> dict[str, Any]
         positions_mm=positions,
     )
     (out / "regions.json").write_text(json.dumps(region_summary, indent=1))
+    (out / "regions-conditions.json").write_text(
+        json.dumps(
+            condition_regions(baseline, vertices, baseline, atlases, morph, config.subject),
+            indent=1,
+        )
+    )
 
     figure_paths: dict[str, str] = {}
     if make_figures:
