@@ -80,6 +80,30 @@ def batch_command(
     typer.echo(json.dumps(result.get("group", {}), indent=2))
 
 
+@app.command("recon-worker")
+def recon_worker_command(
+    config: Annotated[Path | None, typer.Option(help="YAML config")] = None,
+    subjects: Annotated[
+        str, typer.Option(help="Comma list or range, in the order to run")
+    ] = "16-1",
+    dataset: Annotated[str, typer.Option(help="OpenNeuro dataset id")] = "ds000117",
+    recon_threads: Annotated[int, typer.Option(help="recon-all -threads")] = 4,
+    recon_extra: Annotated[str, typer.Option(help="Extra recon-all flags")] = "-no-v8",
+) -> None:
+    """Extra worker that runs download + recon-all ahead of ``batch`` (default: last first)."""
+    from soma.sourcemap.batch import run_recon_worker
+    from soma.sourcemap.config import load_config
+
+    status = run_recon_worker(
+        load_config(config),
+        parse_subjects(subjects),
+        dataset=dataset,
+        recon_threads=recon_threads,
+        recon_extra=recon_extra,
+    )
+    typer.echo(json.dumps(status, indent=2))
+
+
 @app.command("group")
 def group_command(
     config: Annotated[Path | None, typer.Option(help="YAML config")] = None,
@@ -117,7 +141,8 @@ def parse_subjects(text: str) -> list[str]:
     for part in (p.strip() for p in text.split(",") if p.strip()):
         if "-" in part and not part.startswith("sub-"):
             lo, hi = (int(x) for x in part.split("-", 1))
-            out.extend(f"sub-{i:02d}" for i in range(lo, hi + 1))
+            step = 1 if hi >= lo else -1
+            out.extend(f"sub-{i:02d}" for i in range(lo, hi + step, step))
         elif part.startswith("sub-"):
             out.append(part)
         else:
