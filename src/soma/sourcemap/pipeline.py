@@ -14,7 +14,7 @@ import numpy as np
 from soma.sourcemap import coreg, figures, regions
 from soma.sourcemap.config import SourceMapConfig, expand
 from soma.sourcemap.eeg import load_eeg, prepare_eeg, save_eeg
-from soma.sourcemap.headmodel import HeadModel, build_head_model, make_bem
+from soma.sourcemap.headmodel import HeadModel, build_head_model, make_bem, shift_surface
 from soma.sourcemap.inverse import forward, invert, source_positions_mm, source_space
 from soma.sourcemap.uncertainty import (
     error_scales_mm,
@@ -149,6 +149,80 @@ def stage_uncertainty(
     return region_draws, value_draws, receipts
 
 
+def compare_regions(
+    base: dict[str, dict[str, float]], other: dict[str, dict[str, float]]
+) -> dict[str, dict[str, float]]:
+    """Per atlas: Pearson r, median |relative change| and top-10 overlap between two maps."""
+    out = {}
+    for atlas, values in base.items():
+        names = [n for n in values if np.isfinite(values[n]) and np.isfinite(other[atlas][n])]
+        a = np.array([values[n] for n in names])
+        b = np.array([other[atlas][n] for n in names])
+        top_a = set(np.array(names)[np.argsort(a)[-10:]])
+        top_b = set(np.array(names)[np.argsort(b)[-10:]])
+        out[atlas] = {
+            "pearson_r": float(np.corrcoef(a, b)[0, 1]),
+            "median_abs_relative_change": float(np.median(np.abs(b - a) / np.abs(a))),
+            "mean_relative_change": float(np.mean((b - a) / np.abs(a))),
+            "top10_overlap": len(top_a & top_b) / 10.0,
+        }
+    return out
+
+
+def stage_outer_skull_sensitivity(
+    config: SourceMapConfig,
+    head: HeadModel,
+    eeg: Any,
+    trans: Any,
+    src: Any,
+    baseline: Any,
+    atlases: list[Any],
+    morph: Any,
+    base_regions: dict[str, Any],
+) -> dict[str, Any]:
+    shift = config.uncertainty.outer_skull_shift_mm
+    path = config.out / "sensitivity" / f"outer-skull-{shift:+.1f}mm.json"
+    if path.exists():
+        return dict(json.loads(path.read_text()))
+    log(f"Sensitivity: outer skull moved {shift:+.1f} mm")
+    surfaces, nest = shift_surface(
+        head,
+        "outer_skull",
+        shift,
+        inner_gap_mm=config.skull.inner_outer_gap_mm,
+        outer_gap_mm=config.skull.outer_scalp_gap_mm,
+    )
+    fwd = forward_for(
+        config,
+        surfaces,
+        head.tris,
+        config.bem.conductivities_scalp_skull_brain_S_m,
+        eeg.info,
+        trans,
+        src,
+    )
+    result = invert(eeg.evokeds, fwd, eeg.noise_cov, config.inverse)
+    base_vertices = baseline.stcs[MAP_CONDITION].vertices
+    values, missing = align(
+        result.window_values[MAP_CONDITION],
+        result.stcs[MAP_CONDITION].vertices,
+        base_vertices,
+        baseline.window_values[MAP_CONDITION],
+    )
+    shifted = regions.all_region_values(values, base_vertices, atlases, morph, config.subject)
+    out = {
+        "outer_skull_shift_mm": shift,
+        "nesting": nest,
+        "missing_sources": missing,
+        "peak": result.receipt["contrast_peak"],
+        "comparison": compare_regions(base_regions, shifted),
+        "regions": shifted,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=1))
+    return out
+
+
 def run(config: SourceMapConfig, *, make_figures: bool = True) -> dict[str, Any]:
     started = time.perf_counter()
     out = config.out
@@ -203,6 +277,13 @@ def run(config: SourceMapConfig, *, make_figures: bool = True) -> dict[str, Any]
     region_draws, value_draws, draw_receipts = stage_uncertainty(
         config, head, eeg, trans, fwd_src, baseline, atlases, morph
     )
+    sensitivity = (
+        stage_outer_skull_sensitivity(
+            config, head, eeg, trans, fwd_src, baseline, atlases, morph, base_regions
+        )
+        if config.uncertainty.outer_skull_shift_mm
+        else None
+    )
     region_summary = summarise(base_regions, region_draws)
     positions = source_positions_mm(fwd_src)
     shifts = peak_shift_mm(baseline.window_values[MAP_CONDITION], value_draws, positions)
@@ -254,6 +335,9 @@ def run(config: SourceMapConfig, *, make_figures: bool = True) -> dict[str, Any]
             },
             "draws_detail": draw_receipts,
         },
+        "outer_skull_sensitivity": (
+            {k: v for k, v in sensitivity.items() if k != "regions"} if sensitivity else None
+        ),
         "top_regions": {
             a: sorted(s, key=lambda n: s[n]["baseline"], reverse=True)[:10]
             for a, s in region_summary.items()

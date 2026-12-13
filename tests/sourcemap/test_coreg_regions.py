@@ -166,3 +166,28 @@ def test_summarise_cv_and_top_stability() -> None:
     assert np.isnan(out["aparc"]["B"]["top_set_stability"])
     positions = np.array([[0.0, 0, 0], [10.0, 0, 0]])
     assert peak_shift_mm(np.array([1.0, 0.0]), [np.array([0.0, 1.0])], positions) == [10.0]
+
+
+def test_shift_surface_thins_skull_and_keeps_nesting() -> None:
+    from soma.sourcemap.headmodel import shift_surface, signed_distance_to
+
+    head = _head()  # inner 78, outer 85, scalp 92 mm
+    surfaces, receipt = shift_surface(head, "outer_skull", -6.5, inner_gap_mm=1.0, outer_gap_mm=1.0)
+    r_outer = np.linalg.norm(surfaces["outer_skull"], axis=1).mean() * 1000
+    assert abs(r_outer - 78.5) < 0.05
+    sd = signed_distance_to(
+        surfaces["inner_skull"], surfaces["outer_skull"], head.tris["outer_skull"]
+    )
+    assert sd.max() <= -0.00099
+    assert receipt["inner_skull"]["vertices_violating_before"] > 0
+
+
+def test_compare_regions_identity_and_scaling() -> None:
+    from soma.sourcemap.pipeline import compare_regions
+
+    base = {"aparc": {f"R{i}": float(i + 1) for i in range(20)}}
+    same = compare_regions(base, base)["aparc"]
+    assert same["pearson_r"] == 1.0 and same["top10_overlap"] == 1.0
+    assert same["median_abs_relative_change"] == 0.0
+    scaled = compare_regions(base, {"aparc": {k: 1.2 * v for k, v in base["aparc"].items()}})
+    assert abs(scaled["aparc"]["mean_relative_change"] - 0.2) < 1e-12

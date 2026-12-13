@@ -105,6 +105,10 @@ class UncertaintyConfig:
     use_inner_vertex_map: bool = True
     # Optional skull conductivity spread (log-normal sigma); 0 keeps geometry-only uncertainty.
     skull_conductivity_log_sd: float = 0.0
+    # Deterministic sensitivity check: rerun with the outer skull moved along its normal by this
+    # much (negative = inward, thinner skull). On ds000117 sub-01 the T1 bone band ends ~2.5 mm
+    # inside the calibrated outer skull over the upper head. 0 disables the check.
+    outer_skull_shift_mm: float = -2.5
 
 
 @dataclass(frozen=True)

@@ -584,6 +584,22 @@ def recon_volume_shape(recon_t1_mgz: Path) -> tuple[int, ...]:
     return tuple(nib.load(recon_t1_mgz).shape)  # type: ignore[attr-defined]
 
 
+def shift_surface(
+    head: HeadModel, name: str, shift_mm: float, *, inner_gap_mm: float, outer_gap_mm: float
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Move one BEM surface along its outward normal (mm) and re-nest the layers.
+
+    Moving the outer skull inward pushes the inner skull in too wherever the bone would
+    become thinner than ``inner_gap_mm``.
+    """
+    surfaces = {k: np.array(v, copy=True) for k, v in head.surfaces.items()}
+    rr, tris = surfaces[name], head.tris[name]
+    surfaces[name] = rr + vertex_normals(rr, tris) * (shift_mm / 1000.0)
+    return enforce_nesting(
+        surfaces, head.tris, inner_gap_mm=inner_gap_mm, outer_gap_mm=outer_gap_mm
+    )
+
+
 __all__ = [
     "BOUNDARIES",
     "IMPROVED_VARIANT",
@@ -600,6 +616,7 @@ __all__ = [
     "make_bem",
     "predict_folds",
     "signed_distance_to",
+    "shift_surface",
     "smooth_values",
     "vertex_normals",
 ]
