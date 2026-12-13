@@ -12,6 +12,7 @@ from soma.sourcemap.headmodel import (
     ico_grade,
     ico_map,
     make_bem,
+    outside_surface,
     signed_distance_to,
     vertex_normals,
 )
@@ -103,3 +104,24 @@ def test_subdivide_keeps_surface_and_quadruples_triangles() -> None:
     assert radii.max() <= 0.09 + 1e-5 and radii.min() > 0.088
     n = vertex_normals(new_rr, new_tris)
     assert np.all(np.sum(n * new_rr, axis=1) > 0)
+
+
+def test_enforce_nesting_catches_crossings_between_vertices() -> None:
+    # A coarse outer skull: its flat faces dip about 1 mm inside its vertices, so a dense inner
+    # skull just below the vertices pokes through the faces. Nearest-vertex distances miss this
+    # (it made MNE's BEM check fail on one ds000117 head-model draw); the exact check must not.
+    surfaces, tris = {}, {}
+    surfaces["inner_skull"], tris["inner_skull"] = sphere(84.5, 4)
+    surfaces["outer_skull"], tris["outer_skull"] = sphere(85.0, 2)
+    surfaces["outer_scalp"], tris["outer_scalp"] = sphere(92.0, 4)
+    before = outside_surface(surfaces["inner_skull"], surfaces["outer_skull"], tris["outer_skull"])
+    approx = signed_distance_to(
+        surfaces["inner_skull"], surfaces["outer_skull"], tris["outer_skull"]
+    )
+    assert before.sum() > 0 and approx.max() < -0.0001  # the approximate test sees no problem
+    nested, receipt = enforce_nesting(surfaces, tris, inner_gap_mm=1.0, outer_gap_mm=1.0)
+    assert receipt["inner_skull"]["vertices_fixed_by_exact_check"] > 0
+    assert receipt["inner_skull"]["vertices_outside_after_exact_check"] == 0
+    assert not outside_surface(
+        nested["inner_skull"], nested["outer_skull"], tris["outer_skull"]
+    ).any()

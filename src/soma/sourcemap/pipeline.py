@@ -31,6 +31,7 @@ from soma.sourcemap.uncertainty import (
 )
 
 MAP_CONDITION = "contrast"
+MAX_DRAW_ATTEMPTS = 4  # redraw a perturbed head model that still fails the BEM nesting check
 
 
 def log(message: str) -> None:
@@ -120,19 +121,31 @@ def stage_uncertainty(
             saved = json.loads(path.read_text())
         else:
             log(f"Uncertainty: head-model draw {k + 1} of {cfg.draws}")
-            rng = np.random.default_rng([cfg.seed, k])
-            surfaces, nest = perturb(
-                head,
-                scales,
-                rng,
-                cfg,
-                config.skull.inner_outer_gap_mm,
-                config.skull.outer_scalp_gap_mm,
-            )
-            sigma = skull_conductivity(
-                config.bem.conductivities_scalp_skull_brain_S_m, rng, cfg.skull_conductivity_log_sd
-            )
-            fwd = forward_for(config, surfaces, head.tris, sigma, eeg.info, trans, src)
+            for attempt in range(MAX_DRAW_ATTEMPTS):
+                # attempt 0 keeps the original seed, so finished draws stay reproducible
+                seed = [cfg.seed, k] if attempt == 0 else [cfg.seed, k, attempt]
+                rng = np.random.default_rng(seed)
+                surfaces, nest = perturb(
+                    head,
+                    scales,
+                    rng,
+                    cfg,
+                    config.skull.inner_outer_gap_mm,
+                    config.skull.outer_scalp_gap_mm,
+                )
+                sigma = skull_conductivity(
+                    config.bem.conductivities_scalp_skull_brain_S_m,
+                    rng,
+                    cfg.skull_conductivity_log_sd,
+                )
+                try:
+                    fwd = forward_for(config, surfaces, head.tris, sigma, eeg.info, trans, src)
+                    break
+                except RuntimeError as error:
+                    if "inside" not in str(error) or attempt == MAX_DRAW_ATTEMPTS - 1:
+                        raise
+                    log(f"Draw {k + 1}: perturbed surfaces still cross ({error}); redrawing")
+            nest["attempts"] = attempt + 1
             result = invert(eeg.evokeds, fwd, eeg.noise_cov, config.inverse)
             values, missing = align(
                 result.window_values[MAP_CONDITION],
