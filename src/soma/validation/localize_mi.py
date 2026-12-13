@@ -63,6 +63,7 @@ from soma.sourcemap.headmodel import (
     subdivide,
     vertex_normals,
 )
+from soma.sourcemap.pipeline import MAX_DRAW_ATTEMPTS
 from soma.sourcemap.uncertainty import error_scales_mm, perturb
 
 TASK = "seegstim"
@@ -310,27 +311,6 @@ def nest(name: str, full: dict[str, Any], tris: dict[str, Any], cfg: LocalizeCon
         outer_gap_mm=cfg.skull.outer_scalp_gap_mm,
     )
     return HeadSurfaces(name, rr, tt, {"nesting": receipt})
-
-
-def solve_bem(
-    cfg: LocalizeConfig, surfaces: dict[str, Any], tris: dict[str, Any]
-) -> tuple[Any, dict[str, Any], float]:
-    """BEM solution, re-nesting with wider gaps when triangles cross.
-
-    Nesting is enforced at vertices, so coarse triangles can still cut through the next layer
-    where bone is thin. Returns the solution, the surfaces used and the gap that worked (mm).
-    """
-    for gap in (0.0, 2.0, 3.0, 4.0):
-        used = surfaces
-        if gap:
-            used, _ = enforce_nesting(surfaces, tris, inner_gap_mm=gap, outer_gap_mm=gap)
-        try:
-            return make_bem(used, tris, cfg.conductivities), used, gap
-        except RuntimeError as error:  # MNE: "Surface ... is not completely inside surface ..."
-            if "inside" not in str(error):
-                raise
-            log(f"surfaces cross at gap {gap} mm: {error}")
-    raise RuntimeError("Head surfaces still cross with a 4 mm gap")
 
 
 def dataset_surfaces(cfg: LocalizeConfig, subject: str) -> HeadSurfaces:
@@ -694,8 +674,7 @@ def run_subject(
             continue
         head = build_surfaces(cfg, name, anatomy, info)
         log(f"{subject}: {name} head model, forward solutions")
-        bem, head.surfaces, gap = solve_bem(cfg, head.surfaces, head.tris)
-        head.receipt["widened_gap_mm"] = gap
+        bem = make_bem(head.surfaces, head.tris, cfg.conductivities)
         grid = volume_grid(head, cfg.grid_mm, cfg.mindist_mm)
         volume = solve_forward(cfg, info, trans, volume_source_space(grid), bem)
         surface = None
@@ -755,19 +734,22 @@ def run_draws(
     src = volume_source_space(volume_grid(head, cfg.grid_mm, cfg.mindist_mm))
     for k in todo:
         log(f"{anatomy.subject}: Monte Carlo head model {k + 1} of {draws}")
-        surfaces, nesting = perturb(
-            model,
-            scales,
-            np.random.default_rng([unc.seed, k]),
-            unc,
-            cfg.skull.inner_outer_gap_mm,
-            cfg.skull.outer_scalp_gap_mm,
-        )
-        try:
-            bem, surfaces, gap = solve_bem(cfg, surfaces, model.tris)
-        except RuntimeError as error:
-            _save(folder / f"draw-{k:03d}.json", {"failed": str(error), "sessions": []})
-            continue
+        for attempt in range(MAX_DRAW_ATTEMPTS):  # same redraw rule and seeds as sourcemap
+            surfaces, nesting = perturb(
+                model,
+                scales,
+                np.random.default_rng([unc.seed, k] if attempt == 0 else [unc.seed, k, attempt]),
+                unc,
+                cfg.skull.inner_outer_gap_mm,
+                cfg.skull.outer_scalp_gap_mm,
+            )
+            try:
+                bem = make_bem(surfaces, model.tris, cfg.conductivities)
+                break
+            except RuntimeError as error:
+                if "inside" not in str(error) or attempt == MAX_DRAW_ATTEMPTS - 1:
+                    raise
+                log(f"draw {k + 1}: perturbed surfaces still cross ({error}); redrawing")
         volume = solve_forward(cfg, info, trans, src, bem)
         rows = [
             {"run": s.run, "results": localize(cfg, s, anatomy, bem, volume, (EQUAL,))}
@@ -777,7 +759,7 @@ def run_draws(
             folder / f"draw-{k:03d}.json",
             {
                 "mean_abs_displacement_mm": nesting["mean_abs_displacement_mm"],
-                "widened_gap_mm": gap,
+                "attempts": attempt + 1,
                 "grid_sources": int(volume["nsource"]),
                 "sessions": rows,
             },
