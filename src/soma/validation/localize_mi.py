@@ -20,6 +20,14 @@ session *chosen with the true location*, and the peak was searched only in the s
 hemisphere. Here the main numbers use one fixed setting and no knowledge of the answer; an
 oracle search over a smaller grid is reported separately as ``oracle``.
 
+Sensor noise model: the artifact is 10-1000 times the averaged EEG noise, so the misfit comes
+from the head model, not from noise. Whitening with the pre-stimulus covariance (as the paper
+does) then magnifies low-noise sensor patterns where the head model is least accurate, and one
+dipole explains only ~60 % of the whitened field against 90-97 % of the plain field. The main
+results therefore weight all channels equally (``EQUAL``); ``@whitened`` results keep the
+pre-stimulus covariance. This was decided on goodness of fit in sub-01 and sub-04, after their
+first (whitened) errors had been seen.
+
 Files: the DOI archive has the same electrode file for all seven people. The authors corrected
 it in their own repository (commit d7a123d), so files under ``corrected`` win over the archive.
 
@@ -60,6 +68,7 @@ TASK = "seegstim"
 SFREQ, TMIN = 8000.0, -0.25  # dataset loader of the authors (fx_bids.load_bids)
 MODELS = ("soma", "dataset", "template")
 METHODS = ("MNE", "dSPM", "eLORETA")
+EQUAL, WHITENED = "equal", "whitened"
 GIFTI = {"inner_skull": "inner_skull", "outer_skull": "outer_skull", "outer_scalp": "outer_skin"}
 
 
@@ -481,13 +490,19 @@ def distributed_peak(
     }
 
 
-def fit_dipole(session: Session, bem: Any, trans: Any, mindist_mm: float) -> tuple[Any, float]:
+def noise_model(session: Session, kind: str) -> Any:
+    import mne
+
+    return session.noise_cov if kind == WHITENED else mne.make_ad_hoc_cov(session.peak.info)
+
+
+def fit_dipole(
+    session: Session, cov: Any, bem: Any, trans: Any, mindist_mm: float
+) -> tuple[Any, float]:
     """Free single dipole at the artifact peak: position (head frame, m) and goodness of fit."""
     import mne
 
-    dipole, _ = mne.fit_dipole(
-        session.peak, session.noise_cov, bem, trans, min_dist=mindist_mm, verbose="ERROR"
-    )
+    dipole, _ = mne.fit_dipole(session.peak, cov, bem, trans, min_dist=mindist_mm, verbose="ERROR")
     return np.asarray(dipole.pos[0]), float(dipole.gof[0])
 
 
@@ -503,27 +518,36 @@ def error_record(position_m: Any, site_m: Any) -> dict[str, Any]:
 
 
 def localize(
-    cfg: LocalizeConfig, session: Session, anatomy: Anatomy, bem: Any, fwd_volume: Any
+    cfg: LocalizeConfig,
+    session: Session,
+    anatomy: Anatomy,
+    bem: Any,
+    fwd_volume: Any,
+    noise: Iterable[str] = (EQUAL, WHITENED),
 ) -> dict[str, Any]:
     """Dipole and volume-grid errors of one session under one head model."""
     trans = to_mne_trans(anatomy.head_to_mri)
     site = site_midpoint(anatomy, session.site)
-    out: dict[str, Any] = {}
-    position, gof = fit_dipole(session, bem, trans, cfg.mindist_mm)
-    out["dipole"] = {**error_record(apply(anatomy.head_to_mri, position)[0], site), "gof": gof}
     grid = forward_positions(fwd_volume, anatomy.head_to_mri)
-    maps = distributed_peak(
-        session.peak,
-        fwd_volume,
-        session.noise_cov,
-        loose=1.0,
-        depth=cfg.depth,
-        snrs=(cfg.snr,),
-        methods=METHODS,
-    )
-    for (method, _), data in maps.items():
-        out[f"volume-{method}"] = error_record(grid[int(np.argmax(data[:, 0]))], site)
-    out["volume-floor"] = {"error_mm": float(np.linalg.norm(grid - site, axis=1).min() * 1000)}
+    floor = float(np.linalg.norm(grid - site, axis=1).min() * 1000)
+    out: dict[str, Any] = {"volume-floor": {"error_mm": floor}}
+    for kind in noise:
+        tag = "" if kind == EQUAL else f"@{kind}"
+        cov = noise_model(session, kind)
+        position, gof = fit_dipole(session, cov, bem, trans, cfg.mindist_mm)
+        mri = apply(anatomy.head_to_mri, position)[0]
+        out[f"dipole{tag}"] = {**error_record(mri, site), "gof": gof}
+        maps = distributed_peak(
+            session.peak,
+            fwd_volume,
+            cov,
+            loose=1.0,
+            depth=cfg.depth,
+            snrs=(cfg.snr,),
+            methods=METHODS,
+        )
+        for (method, _), data in maps.items():
+            out[f"volume-{method}{tag}"] = error_record(grid[int(np.argmax(data[:, 0]))], site)
     return out
 
 
@@ -533,19 +557,20 @@ def localize_surface(
     """Cortical source space: one fixed setting, plus the paper-style oracle search."""
     site = site_midpoint(anatomy, session.site)
     positions = forward_positions(fwd, anatomy.head_to_mri)
-    maps = distributed_peak(
-        session.peak,
-        fwd,
-        session.noise_cov,
-        loose=cfg.surface_loose,
-        depth=cfg.depth,
-        snrs=(cfg.snr,),
-        methods=METHODS,
-    )
-    out: dict[str, Any] = {
-        f"surface-{m}": error_record(positions[int(np.argmax(d[:, 0]))], site)
-        for (m, _), d in maps.items()
-    }
+    out: dict[str, Any] = {}
+    for kind in (EQUAL, WHITENED):
+        maps = distributed_peak(
+            session.peak,
+            fwd,
+            noise_model(session, kind),
+            loose=cfg.surface_loose,
+            depth=cfg.depth,
+            snrs=(cfg.snr,),
+            methods=METHODS,
+        )
+        tag = "" if kind == EQUAL else f"@{kind}"
+        for (m, _), d in maps.items():
+            out[f"surface-{m}{tag}"] = error_record(positions[int(np.argmax(d[:, 0]))], site)
     out["surface-floor"] = {
         "error_mm": float(np.linalg.norm(positions - site, axis=1).min() * 1000)
     }
@@ -572,7 +597,13 @@ def localize_surface(
                 where = int(np.argmax(np.where(side, data.max(axis=1), -np.inf)))
                 record = error_record(positions[where], site)
                 if record["error_mm"] < best["error_mm"]:
-                    best = {**record, "method": method, "loose": loose, "depth": depth, "snr": snr}
+                    best = {
+                        **record,
+                        "best_method": method,
+                        "best_loose": loose,
+                        "best_depth": depth,
+                        "best_snr": snr,
+                    }
     out["oracle"] = {**best, "settings_tried": tried}
     return out
 
@@ -711,7 +742,7 @@ def run_draws(
         bem = make_bem(surfaces, model.tris, cfg.conductivities)
         volume = solve_forward(cfg, info, trans, src, bem)
         rows = [
-            {"run": s.run, "results": localize(cfg, s, anatomy, bem, volume)}
+            {"run": s.run, "results": localize(cfg, s, anatomy, bem, volume, (EQUAL,))}
             for s in all_sessions()
         ]
         _save(
@@ -828,6 +859,16 @@ def write_summary(cfg: LocalizeConfig) -> dict[str, Any]:
         "per_subject": {
             s: {k: describe(v) for k, v in g.items()} for s, g in groups["per_subject"].items()
         },
+    }
+    # A shift shared by all sites of one person points to electrode/MRI registration, which
+    # every head model inherits, rather than to the head model.
+    summary["mean_dipole_offset_mm"] = {
+        f"{doc['sessions'][0]['subject']}/{doc['sessions'][0]['model']}": [
+            float(np.mean([s["results"]["dipole"][k] for s in doc["sessions"]]))
+            for k in ("dx_mm", "dy_mm", "dz_mm")
+        ]
+        for doc in results
+        if "dx_mm" in doc["sessions"][0]["results"]["dipole"]
     }
     mc = []
     for path in sorted(root.glob("sub-[0-9][0-9]/soma.json")):
