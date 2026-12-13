@@ -584,6 +584,34 @@ def recon_volume_shape(recon_t1_mgz: Path) -> tuple[int, ...]:
     return tuple(nib.load(recon_t1_mgz).shape)  # type: ignore[attr-defined]
 
 
+def subdivide(rr: Any, tris: Any) -> tuple[Any, Any]:
+    """One midpoint subdivision (4x triangles); no projection, so the surface is unchanged."""
+    rr, tris = np.asarray(rr, float), np.asarray(tris, np.int64)
+    edges = np.sort(np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    unique, inverse = np.unique(edges, axis=0, return_inverse=True)
+    mids = len(rr) + inverse.reshape(3, -1).T  # (n_tri, 3): midpoints of edges 01, 12, 20
+    new_rr = np.vstack([rr, rr[unique].mean(axis=1)])
+    a, b, c = tris.T
+    ab, bc, ca = mids.T
+    new_tris = np.vstack([np.c_[a, ab, ca], np.c_[ab, b, bc], np.c_[ca, bc, c], np.c_[ab, bc, ca]])
+    return new_rr, new_tris
+
+
+def dense_scalp_mri(config: SourceMapConfig, times: int = 2) -> Any:
+    """Full-resolution (ico-5) Soma scalp in the recon-all MRI frame, subdivided for ICP.
+
+    The scalp is never moved by nesting, so this is the same surface as the BEM scalp at
+    ~1 mm vertex spacing: nearest-vertex distances then approximate point-to-surface ones.
+    """
+    meshes, _, _, _ = scanner_surfaces(config)
+    recon_t1 = config.fs_subjects / config.subject / "mri" / "T1.mgz"
+    rr = scanner_to_surface_ras({"outer_scalp": meshes["outer_scalp"]}, recon_t1)["outer_scalp"]
+    tris = np.asarray(meshes["outer_scalp"].faces)
+    for _ in range(times):
+        rr, tris = subdivide(rr, tris)
+    return rr
+
+
 def shift_surface(
     head: HeadModel, name: str, shift_mm: float, *, inner_gap_mm: float, outer_gap_mm: float
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -617,6 +645,7 @@ __all__ = [
     "predict_folds",
     "signed_distance_to",
     "shift_surface",
+    "subdivide",
     "smooth_values",
     "vertex_normals",
 ]

@@ -148,7 +148,7 @@ def coregister(
     *,
     min_height_m: float = 0.01,
     fiducial_weights: tuple[float, ...] = (2.0, 10.0),
-    max_fiducial_error_mm: float = 10.0,
+    max_fiducial_error_mm: float = 5.0,
 ) -> tuple[Any, dict[str, Any]]:
     """head -> MRI rigid transform (4x4, metres) and a receipt with residuals in mm.
 

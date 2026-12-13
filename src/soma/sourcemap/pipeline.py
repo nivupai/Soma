@@ -14,7 +14,13 @@ import numpy as np
 from soma.sourcemap import coreg, figures, regions
 from soma.sourcemap.config import SourceMapConfig, expand
 from soma.sourcemap.eeg import load_eeg, prepare_eeg, save_eeg
-from soma.sourcemap.headmodel import HeadModel, build_head_model, make_bem, shift_surface
+from soma.sourcemap.headmodel import (
+    HeadModel,
+    build_head_model,
+    dense_scalp_mri,
+    make_bem,
+    shift_surface,
+)
 from soma.sourcemap.inverse import forward, invert, source_positions_mm, source_space
 from soma.sourcemap.uncertainty import (
     error_scales_mm,
@@ -70,7 +76,7 @@ def stage_coreg(config: SourceMapConfig, info: Any, head: HeadModel) -> tuple[An
     t1_json = config.t1.with_name(config.t1.name.replace(".nii.gz", ".json"))
     recon = config.fs_subjects / config.subject / "mri" / "T1.mgz"
     fids = coreg.mri_fiducials_m(t1_json, config.t1, recon)
-    matrix, receipt = coreg.coregister(info, fids, head.surfaces["outer_scalp"])
+    matrix, receipt = coreg.coregister(info, fids, dense_scalp_mri(config))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(receipt, indent=2))
     return matrix, receipt

@@ -89,3 +89,17 @@ def test_make_bem_on_concentric_spheres_solves_three_layers() -> None:
     assert [s["id"] for s in bem["surfs"]] == [4, 3, 1]
     assert np.allclose([s["sigma"] for s in bem["surfs"]], (0.3, 0.006, 0.3))
     assert bem["solution"].shape[0] == 3 * 642
+
+
+def test_subdivide_keeps_surface_and_quadruples_triangles() -> None:
+    from soma.sourcemap.headmodel import subdivide
+
+    rr, tris = sphere(90.0, 3)
+    new_rr, new_tris = subdivide(rr, tris)
+    assert len(new_tris) == 4 * len(tris)
+    assert len(new_rr) == len(rr) + len(tris) * 3 // 2
+    # Midpoints lie on the flat triangles: just inside the sphere, never outside.
+    radii = np.linalg.norm(new_rr, axis=1)
+    assert radii.max() <= 0.09 + 1e-5 and radii.min() > 0.088
+    n = vertex_normals(new_rr, new_tris)
+    assert np.all(np.sum(n * new_rr, axis=1) > 0)
