@@ -13,10 +13,12 @@ from soma.sourcemap.eeg import (
     robust_bad_channels,
 )
 
+CONFIGS = Path(__file__).resolve().parents[2] / "configs"
+
 
 def test_shipped_config_loads_and_expands(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SOMA_CHECKOUT", str(tmp_path))
-    cfg = load_config(Path("configs/sourcemap-ds000117.yaml"))
+    cfg = load_config(CONFIGS / "sourcemap-ds000117.yaml")
     assert cfg.subject == "sub-01"
     assert cfg.eeg.conditions["faces"] == (5, 6, 7, 13, 14, 15)
     assert cfg.eeg.runs == (1, 2)
@@ -74,3 +76,11 @@ def test_robust_bad_channels_flags_noisy_and_flat() -> None:
     flagged = robust_bad_channels(data, names, 5.0)
     assert "EEG003" in flagged and "EEG007" in flagged
     assert len(flagged) == 2
+
+
+def test_group_config_uses_all_runs_and_own_output(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SOMA_CHECKOUT", str(tmp_path))
+    cfg = load_config(CONFIGS / "sourcemap-ds000117-group.yaml", subject="sub-07")
+    assert cfg.eeg.runs == (1, 2, 3, 4, 5, 6)
+    assert cfg.eeg.stimulus_delay_s == 0.0  # events.tsv onsets already include the ~34 ms
+    assert cfg.out.name == "sub-07" and cfg.out.parent.name == "soma-sourcemap-group"

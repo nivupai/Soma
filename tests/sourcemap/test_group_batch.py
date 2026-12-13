@@ -16,6 +16,7 @@ from soma.sourcemap.config import load_config
 def test_parse_subjects() -> None:
     assert parse_subjects("1-3") == ["sub-01", "sub-02", "sub-03"]
     assert parse_subjects("sub-01, 4,sub-01") == ["sub-01", "sub-04"]
+    assert parse_subjects("16-14") == ["sub-16", "sub-15", "sub-14"]
 
 
 def test_sign_flips_exact_and_identity_first() -> None:
@@ -160,3 +161,85 @@ def test_heavy_lock_waits_and_breaks_stale(tmp_path: Path) -> None:
     with batch.heavy_lock(lock, "third", poll_s=0.05):
         assert json.loads((lock / "owner.json").read_text())["job"] == "third"
     assert not lock.exists()
+
+
+def _fake_batch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: list[str]) -> object:
+    cfg = load_config(
+        None,
+        bids_root=str(tmp_path / "bids"),
+        subjects_dir=str(tmp_path / "fs"),
+        output=str(tmp_path / "out"),
+    )
+    monkeypatch.setattr(batch, "download_subject", lambda *a, **k: {"files": 0})
+
+    def fake_recon(c, threads, extra):
+        log.append(f"recon {c.subject}")
+        status = c.fs_subjects / c.subject / "scripts" / "recon-all-status.log"
+        status.parent.mkdir(parents=True, exist_ok=True)
+        status.write_text("recon-all finished without error\n")
+
+    def fake_run(c, make_figures=True):
+        log.append(f"pipeline {c.subject}")
+        c.out.mkdir(parents=True, exist_ok=True)
+        (c.out / "summary.json").write_text("{}")
+        (c.out / "regions-conditions.json").write_text("{}")
+        return {"wall_s": 1.0}
+
+    monkeypatch.setattr(batch, "run_recon", fake_recon)
+    import soma.sourcemap.pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    return cfg
+
+
+def test_batch_defers_subject_whose_recon_runs_elsewhere(monkeypatch, tmp_path) -> None:
+    log: list[str] = []
+    cfg = _fake_batch(monkeypatch, tmp_path, log)
+    lock = batch.recon_lock(cfg.fs_subjects, "sub-02")
+    lock.mkdir(parents=True)
+    (lock / "owner.json").write_text(
+        json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "job": "worker"})
+    )
+
+    def release_later() -> None:
+        time.sleep(0.5)
+        (lock / "owner.json").unlink()
+        lock.rmdir()
+
+    threading.Thread(target=release_later).start()
+    monkeypatch.setattr(batch, "heavy_lock", _fast(batch.heavy_lock))
+    batch.run_batch(cfg, ["sub-01", "sub-02", "sub-03"], lock_dir=tmp_path / "heavy", group=False)
+    # sub-02 is skipped first, the others run, then sub-02 is done once the worker lets go
+    assert log == [
+        "recon sub-01",
+        "pipeline sub-01",
+        "recon sub-03",
+        "pipeline sub-03",
+        "recon sub-02",
+        "pipeline sub-02",
+    ]
+    status = json.loads((tmp_path / "out" / "batch-status.json").read_text())
+    assert {v["step"] for v in status["subjects"].values()} == {"done"}
+
+
+def test_recon_worker_skips_done_and_busy(monkeypatch, tmp_path) -> None:
+    log: list[str] = []
+    cfg = _fake_batch(monkeypatch, tmp_path, log)
+    done = cfg.fs_subjects / "sub-03" / "scripts" / "recon-all-status.log"
+    done.parent.mkdir(parents=True)
+    done.write_text("finished without error\n")
+    busy = batch.recon_lock(cfg.fs_subjects, "sub-02")
+    busy.mkdir(parents=True)
+    (busy / "owner.json").write_text(
+        json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "job": "batch"})
+    )
+    status = batch.run_recon_worker(cfg, ["sub-03", "sub-02", "sub-01"])
+    assert log == ["recon sub-01"]
+    assert status["subjects"]["sub-01"]["step"] == "done"
+
+
+def _fast(original):
+    def wrapper(lock_dir, job, poll_s=30.0, *, wait=True):
+        return original(lock_dir, job, 0.05, wait=wait)
+
+    return wrapper

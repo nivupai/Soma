@@ -317,6 +317,24 @@ def signed_distance_to(points: Any, rr: Any, tris: Any) -> Any:
     return distance * sign
 
 
+def outside_surface(points: Any, rr: Any, tris: Any) -> Any:
+    """Exact test (total solid angle, as MNE's BEM check): True where a point is not inside."""
+    from mne._surface_numba import _get_solids  # same routine as mne.bem._assert_inside
+
+    rr = np.asarray(rr, dtype=float)
+    points = np.asarray(points, dtype=float)
+    # A point deeper inside than the longest edge cannot be outside (a flat face sags less
+    # than its edge length below its vertices), so only the rest needs the exact test.
+    corners = rr[tris]
+    longest = float(np.max(np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2)))
+    candidates = signed_distance_to(points, rr, tris) > -longest
+    out = np.zeros(len(points), dtype=bool)
+    if candidates.any():
+        total = _get_solids(corners, points[candidates])
+        out[candidates] = np.abs(total / (2 * np.pi) - 1.0) > 1e-5
+    return out
+
+
 def smooth_values(tris: Any, values: Any, iterations: int) -> Any:
     n = len(values)
     edges = np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
@@ -360,8 +378,26 @@ def enforce_nesting(
             push = np.maximum(push, smooth_values(tris[moving], push, 2))
             out[moving] -= vertex_normals(out[moving], tris[moving]) * push[:, None]
             moved += push
+        # The nearest-vertex distance can call a vertex inside where the surfaces cross between
+        # vertices. Check with MNE's exact solid-angle test (the one make_bem uses) and push
+        # any vertex still outside inward by its distance plus the gap.
+        exact_fixes = 0
+        for _ in range(iterations):
+            outside = outside_surface(out[moving], out[fixed], tris[fixed])
+            if not outside.any():
+                break
+            exact_fixes += int(outside.sum())
+            dist = np.abs(signed_distance_to(out[moving], out[fixed], tris[fixed]))
+            push = np.where(outside, dist + gap, 0.0)
+            push = np.maximum(push, smooth_values(tris[moving], push, 2))
+            out[moving] -= vertex_normals(out[moving], tris[moving]) * push[:, None]
+            moved += push
         final = signed_distance_to(out[moving], out[fixed], tris[fixed])
         receipt[moving] = {
+            "vertices_fixed_by_exact_check": exact_fixes,
+            "vertices_outside_after_exact_check": int(
+                outside_surface(out[moving], out[fixed], tris[fixed]).sum()
+            ),
             "relative_to": fixed,
             "required_gap_mm": gap_mm,
             "vertices_violating_before": int(np.sum(initial > -gap)),

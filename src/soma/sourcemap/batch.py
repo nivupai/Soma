@@ -48,9 +48,17 @@ def _alive(pid: int) -> bool:
     return True
 
 
+class LockBusy(RuntimeError):
+    """Raised by ``heavy_lock(..., wait=False)`` when someone else holds the lock."""
+
+
 @contextmanager
-def heavy_lock(lock_dir: Path, job: str, poll_s: float = 30.0) -> Iterator[None]:
-    """Hold ``lock_dir`` while the block runs; wait (polling) while someone else holds it."""
+def heavy_lock(
+    lock_dir: Path, job: str, poll_s: float = 30.0, *, wait: bool = True
+) -> Iterator[None]:
+    """Hold ``lock_dir`` while the block runs; wait (polling) while someone else holds it.
+
+    With ``wait=False`` a lock held by a live process raises ``LockBusy`` instead."""
     lock_dir.parent.mkdir(parents=True, exist_ok=True)
     owner = lock_dir / "owner.json"
     announced = False
@@ -70,6 +78,8 @@ def heavy_lock(lock_dir: Path, job: str, poll_s: float = 30.0) -> Iterator[None]
                 owner.unlink(missing_ok=True)
                 lock_dir.rmdir()
                 continue
+            if not wait:
+                raise LockBusy(str(info.get("job", "unknown"))) from None
             if not announced:
                 log(f"Waiting for the heavy-job lock held by {info.get('job', 'unknown')}")
                 announced = True
@@ -142,7 +152,7 @@ def download_subject(
         if target.exists() and target.stat().st_size == size:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(target.name + ".part")
+        part = target.with_name(f"{target.name}.{os.getpid()}.part")  # two workers may race
         for attempt in range(retries):
             try:
                 url = f"{S3}/{urllib.parse.quote(key)}"
@@ -197,6 +207,10 @@ def run_recon(config: SourceMapConfig, threads: int, extra: str) -> None:
     from soma.sourcemap.headmodel import freesurfer_env
 
     env = freesurfer_env(config.skull.freesurfer_home, config.skull.fs_license)
+    # keep FreeSurfer's scratch files next to the data (external drive), not on the system disk
+    scratch = config.fs_subjects / ".soma-tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    env["TMPDIR"] = str(scratch)
     subject_dir = config.fs_subjects / config.subject
     if subject_dir.exists() and not recon_done(config.fs_subjects, config.subject):
         # an interrupted run: restart cleanly (recon-all refuses -i on an existing subject)
@@ -208,6 +222,60 @@ def run_recon(config: SourceMapConfig, threads: int, extra: str) -> None:
     subprocess.run(cmd, env=env, check=True)
     if not recon_done(config.fs_subjects, config.subject):
         raise RuntimeError(f"recon-all for {config.subject} did not finish without error")
+
+
+def recon_lock(subjects_dir: Path, subject: str) -> Path:
+    """Per-subject lock so two processes never run recon-all on the same subject."""
+    return subjects_dir / ".soma-locks" / f"recon-{subject}.lock"
+
+
+def run_recon_worker(
+    config: SourceMapConfig,
+    subjects: list[str],
+    *,
+    dataset: str = "ds000117",
+    recon_threads: int = 4,
+    recon_extra: str = "-no-v8",
+) -> dict[str, Any]:
+    """Extra worker: download + recon-all only, outside the heavy-job lock.
+
+    Runs next to ``run_batch`` to get recon-all done ahead of it. Subjects whose recon is done
+    or running elsewhere are skipped; the batch then finds the recon finished. Status goes to
+    ``recon-worker-status.json`` (the batch keeps ``batch-status.json``).
+    """
+    root = expand(config.output)
+    root.mkdir(parents=True, exist_ok=True)
+    status_path = root / "recon-worker-status.json"
+    status: dict[str, Any] = {"pid": os.getpid(), "subjects": {}}
+
+    def save(subject: str, **fields: Any) -> None:
+        status["subjects"].setdefault(subject, {}).update(
+            fields, updated=time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        )
+        status_path.write_text(json.dumps(status, indent=1))
+
+    for subject in subjects:
+        cfg = replace(config, subject=subject)
+        if recon_done(cfg.fs_subjects, subject):
+            continue
+        try:
+            with heavy_lock(
+                recon_lock(cfg.fs_subjects, subject), f"recon worker {subject}", wait=False
+            ):
+                if recon_done(cfg.fs_subjects, subject):
+                    continue
+                log(f"recon worker {subject}: download")
+                download_subject(cfg.bids, dataset, subject, cfg.eeg.runs)
+                save(subject, step="recon-all")
+                started = time.time()
+                run_recon(cfg, recon_threads, recon_extra)
+                save(subject, step="done", recon_hours=round((time.time() - started) / 3600, 2))
+        except LockBusy:
+            log(f"recon worker {subject}: recon-all already running elsewhere; skipping")
+        except Exception as error:  # noqa: BLE001
+            log(f"recon worker {subject}: FAILED: {error}")
+            save(subject, step="failed", error=f"{type(error).__name__}: {error}")
+    return status
 
 
 # --- the batch -----------------------------------------------------------------------------
@@ -239,21 +307,33 @@ def run_batch(
         entry.update(fields, updated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         status_path.write_text(json.dumps(status, indent=1))
 
-    for subject in subjects:
+    def process(subject: str, wait_for_recon: bool) -> bool:
+        """Run one subject; False when its recon-all is busy elsewhere and it was deferred."""
         cfg = replace(config, subject=subject)
         if (cfg.out / "summary.json").exists() and (cfg.out / "regions-conditions.json").exists():
             save(subject, step="done")
-            continue
+            return True
         try:
             save(subject, step="download", error=None)
             log(f"{subject}: download")
             save(subject, download=download_subject(cfg.bids, dataset, subject, cfg.eeg.runs))
             if not recon_done(cfg.fs_subjects, subject):
-                save(subject, step="recon-all")
-                with heavy_lock(lock, f"sourcemap recon-all {subject}"):
-                    started = time.time()
-                    run_recon(cfg, recon_threads, recon_extra)
-                    save(subject, recon_hours=round((time.time() - started) / 3600, 2))
+                try:
+                    with heavy_lock(
+                        recon_lock(cfg.fs_subjects, subject),
+                        f"sourcemap recon-all {subject}",
+                        wait=wait_for_recon,
+                    ):
+                        if not recon_done(cfg.fs_subjects, subject):
+                            save(subject, step="recon-all")
+                            with heavy_lock(lock, f"sourcemap recon-all {subject}"):
+                                started = time.time()
+                                run_recon(cfg, recon_threads, recon_extra)
+                                save(subject, recon_hours=round((time.time() - started) / 3600, 2))
+                except LockBusy as busy:
+                    log(f"{subject}: recon-all is running elsewhere ({busy}); coming back later")
+                    save(subject, step="waiting for recon-all elsewhere")
+                    return False
             save(subject, step="pipeline")
             with heavy_lock(lock, f"sourcemap pipeline {subject}"):
                 log(f"{subject}: source-map pipeline")
@@ -264,6 +344,11 @@ def run_batch(
             save(subject, step="failed", error=f"{type(error).__name__}: {error}")
             (root / subject).mkdir(parents=True, exist_ok=True)
             (root / subject / "batch-error.txt").write_text(traceback.format_exc())
+        return True
+
+    deferred = [s for s in subjects if not process(s, wait_for_recon=False)]
+    for subject in deferred:
+        process(subject, wait_for_recon=True)
 
     result: dict[str, Any] = {"status": status}
     if group:
@@ -282,11 +367,14 @@ def run_batch(
 
 
 __all__ = [
+    "LockBusy",
     "download_subject",
     "heavy_lock",
     "recon_command",
     "recon_done",
+    "recon_lock",
     "run_batch",
+    "run_recon_worker",
     "s3_list",
     "wanted",
 ]
