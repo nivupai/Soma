@@ -61,12 +61,17 @@ def batch_command(
     recon_extra: Annotated[str, typer.Option(help="Extra recon-all flags")] = "-no-v8",
     figures: Annotated[bool, typer.Option(help="Render figures")] = True,
     group: Annotated[bool, typer.Option(help="Run the group test at the end")] = True,
+    draws: Annotated[int | None, typer.Option(help="Head-model draws per subject")] = None,
 ) -> None:
     """Download, recon-all and run every subject (resumable), then the group map."""
+    from dataclasses import replace
+
     from soma.sourcemap.batch import run_batch
     from soma.sourcemap.config import load_config
 
     cfg = load_config(config)
+    if draws is not None:
+        cfg = replace(cfg, uncertainty=replace(cfg.uncertainty, draws=draws))
     result = run_batch(
         cfg,
         parse_subjects(subjects),
