@@ -119,36 +119,81 @@ def icp(
     return matrix, history
 
 
-def coregister(info: Any, mri_fids: dict[str, Any], scalp_rr: Any) -> tuple[Any, dict[str, Any]]:
-    """head -> MRI rigid transform (4x4, metres) and a receipt with residuals in mm."""
+def fit_metrics(
+    matrix: Any, points: dict[str, Any], shape: Any, head_f: Any, mri_f: Any, tree: Any
+) -> dict[str, Any]:
+    eeg = tree.query(apply(matrix, points["eeg"]))[0] * 1000 if len(points["eeg"]) else []
+    dist = tree.query(apply(matrix, shape))[0] * 1000
+    fid = np.linalg.norm(apply(matrix, head_f) - mri_f, axis=1) * 1000
+    return {
+        "fiducial_error_mm": dict(zip(FIDUCIALS, fid.round(2).tolist(), strict=True)),
+        "fiducial_error_mean_mm": float(fid.mean()),
+        "head_shape_to_scalp_mm": {
+            "mean": float(np.mean(dist)),
+            "median": float(np.median(dist)),
+            "p95": float(np.percentile(dist, 95)),
+        },
+        "eeg_to_scalp_mm": {
+            "median": float(np.median(eeg)) if len(eeg) else None,
+            "p95": float(np.percentile(eeg, 95)) if len(eeg) else None,
+            "max": float(np.max(eeg)) if len(eeg) else None,
+        },
+    }
+
+
+def coregister(
+    info: Any,
+    mri_fids: dict[str, Any],
+    scalp_rr: Any,
+    *,
+    min_height_m: float = 0.01,
+    fiducial_weights: tuple[float, ...] = (2.0, 10.0),
+    max_fiducial_error_mm: float = 10.0,
+) -> tuple[Any, dict[str, Any]]:
+    """head -> MRI rigid transform (4x4, metres) and a receipt with residuals in mm.
+
+    Only points at least ``min_height_m`` above the fiducial plane (head-frame z) enter the
+    ICP and the residuals: ds000117 T1s are defaced, so nose/face digitization (and the nose
+    reference electrode) has no scalp to match. Candidates are the fiducial-only fit and ICP
+    at each fiducial weight; the one with the smallest median head-shape distance whose mean
+    fiducial error stays under ``max_fiducial_error_mm`` is used, and all are reported.
+    """
     points = head_points(info)
     head_f = np.array([points["fiducials"][n] for n in FIDUCIALS])
     mri_f = np.array([mri_fids[n] for n in FIDUCIALS])
     start = rigid_fit(head_f, mri_f)
-    shape = np.vstack([points["extra"], points["eeg"]]) if len(points["extra"]) else points["eeg"]
-    matrix, history = icp(
-        shape, np.asarray(scalp_rr), start, fiducials=(head_f, mri_f), fiducial_weight=2.0
-    )
+    everything = np.vstack([points["extra"], points["eeg"]])
+    shape = everything[everything[:, 2] >= min_height_m]
+    upper = {**points, "eeg": points["eeg"][points["eeg"][:, 2] >= min_height_m]}
     tree = cKDTree(scalp_rr)
-    eeg_distance = tree.query(apply(matrix, points["eeg"]))[0] * 1000 if len(points["eeg"]) else []
-    shape_distance = tree.query(apply(matrix, shape))[0] * 1000
-    fid_error = np.linalg.norm(apply(matrix, head_f) - mri_f, axis=1) * 1000
+    candidates: dict[str, Any] = {"fiducials_only": (start, [])}
+    for weight in fiducial_weights:
+        matrix, history = icp(
+            shape, np.asarray(scalp_rr), start, fiducials=(head_f, mri_f), fiducial_weight=weight
+        )
+        candidates[f"icp_fiducial_weight_{weight:g}"] = (matrix, history)
+    report = {
+        name: {**fit_metrics(m, upper, shape, head_f, mri_f, tree), "icp_history_mm": h}
+        for name, (m, h) in candidates.items()
+    }
+    allowed = [n for n, r in report.items() if r["fiducial_error_mean_mm"] <= max_fiducial_error_mm]
+    chosen = min(
+        allowed or ["fiducials_only"], key=lambda n: report[n]["head_shape_to_scalp_mm"]["median"]
+    )
+    matrix = candidates[chosen][0]
     receipt = {
         "method": "BIDS landmark fiducial fit, then trimmed rigid ICP on digitized head shape "
-        "+ EEG points against the Soma scalp (fiducials kept as anchors)",
+        "+ EEG points above the fiducial plane against the Soma scalp (fiducials as anchors)",
         "n_head_shape_points": int(len(points["extra"])),
         "n_eeg_points": int(len(points["eeg"])),
-        "icp_mean_distance_mm_history": history,
-        "fiducial_error_mm": dict(zip(FIDUCIALS, fid_error.round(2).tolist(), strict=True)),
-        "head_shape_to_scalp_mm": {
-            "mean": float(np.mean(shape_distance)),
-            "median": float(np.median(shape_distance)),
-            "p95": float(np.percentile(shape_distance, 95)),
-        },
-        "eeg_to_scalp_mm": {
-            "mean": float(np.mean(eeg_distance)) if len(eeg_distance) else None,
-            "max": float(np.max(eeg_distance)) if len(eeg_distance) else None,
-        },
+        "n_points_used": int(len(shape)),
+        "min_height_above_fiducial_plane_m": min_height_m,
+        "chosen": chosen,
+        **report[chosen],
+        "candidates": report,
+        "all_eeg_to_scalp_mm_including_low": fit_metrics(
+            matrix, points, everything, head_f, mri_f, tree
+        )["eeg_to_scalp_mm"],
         "head_to_mri": matrix.tolist(),
     }
     return matrix, receipt
@@ -163,6 +208,7 @@ def to_mne_trans(matrix: Any) -> Any:
 __all__ = [
     "apply",
     "coregister",
+    "fit_metrics",
     "head_points",
     "icp",
     "mri_fiducials_m",

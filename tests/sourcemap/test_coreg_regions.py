@@ -191,3 +191,43 @@ def test_compare_regions_identity_and_scaling() -> None:
     assert same["median_abs_relative_change"] == 0.0
     scaled = compare_regions(base, {"aparc": {k: 1.2 * v for k, v in base["aparc"].items()}})
     assert abs(scaled["aparc"]["mean_relative_change"] - 0.2) < 1e-12
+
+
+def test_coregister_ignores_face_points_and_reports_candidates() -> None:
+    from soma.sourcemap.coreg import coregister
+
+    rr, _ = sphere(1.0, 5)
+    scalp = rr * np.array([0.075, 0.095, 0.085]) * 1000
+    truth = transform(3.0, (2.0, -1.0, 3.0))
+    inv = np.linalg.inv(truth)
+    upper = scalp[scalp[:, 2] > 0.03]
+    rng = np.random.default_rng(7)
+    hsp = apply(inv, upper[rng.choice(len(upper), 60, replace=False)])
+    # Face points well outside the (defaced) scalp, below the fiducial plane.
+    face = np.c_[rng.uniform(-0.03, 0.03, 20), np.full(20, 0.12), rng.uniform(-0.05, -0.01, 20)]
+    eeg = apply(inv, upper[rng.choice(len(upper), 30, replace=False)])
+    fids_mri = {
+        "NAS": np.array([0.0, 0.095, 0.0]),
+        "LPA": np.array([-0.075, 0.0, 0.0]),
+        "RPA": np.array([0.075, 0.0, 0.0]),
+    }
+    head_f = {k: apply(inv, v)[0] for k, v in fids_mri.items()}
+    montage = mne.channels.make_dig_montage(
+        ch_pos={f"EEG{i:03d}": p for i, p in enumerate(eeg, 1)},
+        nasion=head_f["NAS"],
+        lpa=head_f["LPA"],
+        rpa=head_f["RPA"],
+        hsp=np.vstack([hsp, face]),
+        coord_frame="head",
+    )
+    info = mne.create_info([f"EEG{i:03d}" for i in range(1, 31)], 100.0, "eeg")
+    info.set_montage(montage)
+    matrix, receipt = coregister(info, fids_mri, scalp)
+    assert receipt["n_points_used"] < 110  # face points dropped
+    assert set(receipt["candidates"]) == {
+        "fiducials_only",
+        "icp_fiducial_weight_2",
+        "icp_fiducial_weight_10",
+    }
+    assert receipt["head_shape_to_scalp_mm"]["median"] < 2.0
+    assert receipt["fiducial_error_mean_mm"] < 3.0
