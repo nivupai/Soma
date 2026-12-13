@@ -49,8 +49,9 @@ class EegConfig:
     tmax: float = 0.8
     baseline: tuple[float, float] = (-0.2, 0.0)
     reject_peak_to_peak_uV: float = 150.0
-    # The ds000117 projector shows the image 34.5 ms after the trigger (dataset README).
-    stimulus_delay_s: float = 0.0345
+    # Extra shift added to events.tsv onsets. 0: in ds000117 the BIDS onsets already sit
+    # 37 samples (33.6 ms) after the STI101 trigger, i.e. the projector delay is included.
+    stimulus_delay_s: float = 0.0
     # BIDS events.tsv ``value`` trigger codes -> condition (dataset README): famous 5-7,
     # unfamiliar 13-15, scrambled 17-19 (initial, immediate and delayed repeats).
     conditions: dict[str, tuple[int, ...]] = field(

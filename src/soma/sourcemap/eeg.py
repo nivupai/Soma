@@ -107,6 +107,7 @@ def robust_bad_channels(data: Any, names: list[str], z: float) -> list[str]:
 
 
 def load_run(files: RunFiles, cfg: EegConfig) -> tuple[Any, Any, dict[str, int], dict[str, Any]]:
+    """Read one run: channel types, events, band-pass filter and BIDS bad channels."""
     import mne
 
     raw = mne.io.read_raw_fif(files.raw, preload=False, verbose="ERROR")
@@ -123,15 +124,10 @@ def load_run(files: RunFiles, cfg: EegConfig) -> tuple[Any, Any, dict[str, int],
     )
     raw.filter(cfg.l_freq, cfg.h_freq, picks=["eeg", "eog"], verbose="ERROR")
     raw.info["bads"] = sorted(set(raw.info["bads"]) | set(bids_bad_channels(files.channels)))
-    eeg = mne.pick_types(raw.info, eeg=True, exclude="bads")
-    names = [raw.ch_names[i] for i in eeg]
-    detected = robust_bad_channels(raw.get_data(picks=eeg), names, cfg.bad_channel_z)
-    raw.info["bads"] = sorted(set(raw.info["bads"]) | set(detected))
     receipt = {
         "file": files.raw.name,
         "channel_types_set": types,
         "bads_bids": bids_bad_channels(files.channels),
-        "bads_detected": detected,
         "events": {name: int(np.sum(events[:, 2] == code)) for name, code in codes.items()},
     }
     return raw, events, codes, receipt
@@ -145,17 +141,30 @@ class EegResult:
     receipt: dict[str, Any]
 
 
+def epoch_bad_channels(epochs: Any, z: float) -> list[str]:
+    """Robust outlier channels on epoched EEG (after eye-artifact regression)."""
+    import mne
+
+    picks = mne.pick_types(epochs.info, eeg=True, exclude="bads")
+    names = [epochs.ch_names[i] for i in picks]
+    data = epochs.get_data(picks=picks)
+    return robust_bad_channels(np.transpose(data, (1, 0, 2)).reshape(len(picks), -1), names, z)
+
+
 def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
-    """Epoch every run, pool them, and return evoked responses per condition + contrast."""
+    """Epoch every run, pool them, and return evoked responses per condition + contrast.
+
+    Order matters: eye artifacts are regressed out first (frontal channels otherwise look
+    "bad" because they carry blinks), bad channels are then found on the cleaned epochs and
+    pooled over runs, and only then is the average reference added, so every run carries the
+    same reference projector and the runs can be concatenated.
+    """
     import mne
 
     epochs_list = []
     receipts = []
-    bads: set[str] = set()
     for files in run_files(bids, subject, cfg):
         raw, events, codes, receipt = load_run(files, cfg)
-        bads |= set(raw.info["bads"])
-        raw.set_eeg_reference("average", projection=True, verbose="ERROR")
         epochs = mne.Epochs(
             raw,
             events,
@@ -166,22 +175,30 @@ def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
             picks=["eeg", "eog"],
             reject=None,
             preload=True,
+            proj=False,
             verbose="ERROR",
         )
         if cfg.eog_regression and len(mne.pick_types(epochs.info, eog=True)):
-            model = mne.preprocessing.EOGRegression(picks="eeg", picks_artifact="eog", proj=True)
+            model = mne.preprocessing.EOGRegression(picks="eeg", picks_artifact="eog", proj=False)
             model.fit(epochs)
             epochs = model.apply(epochs)
             receipt["eog_regression"] = True
-        epochs.apply_baseline(cfg.baseline, verbose="ERROR")
-        epochs.resample(cfg.resample_hz, verbose="ERROR")
+        receipt["bads_detected"] = epoch_bad_channels(epochs, cfg.bad_channel_z)
         receipts.append(receipt)
         epochs_list.append(epochs)
+    bads = sorted(
+        {b for e in epochs_list for b in e.info["bads"]}
+        | {b for r in receipts for b in r["bads_detected"]}
+    )
     for epochs in epochs_list:
-        epochs.info["bads"] = sorted(bads)
+        epochs.info["bads"] = list(bads)
+        epochs.set_eeg_reference("average", projection=True, verbose="ERROR")
+        epochs.apply_baseline(cfg.baseline, verbose="ERROR")
+        epochs.resample(cfg.resample_hz, verbose="ERROR")
     # Device-to-head transforms differ per run but EEG lives in head coordinates already.
     epochs_all = mne.concatenate_epochs(epochs_list, on_mismatch="ignore", verbose="ERROR")
     epochs_all.pick("eeg", exclude="bads")
+    epochs_all.apply_proj(verbose="ERROR")
     before = len(epochs_all)
     epochs_all.drop_bad(reject={"eeg": cfg.reject_peak_to_peak_uV * 1e-6}, verbose="ERROR")
     noise_cov = mne.compute_covariance(
@@ -193,12 +210,12 @@ def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
     evokeds["contrast"].comment = f"{first} - {second}"
     receipt = {
         "runs": receipts,
-        "bad_channels": sorted(bads),
+        "bad_channels": bads,
         "n_eeg_channels_used": len(epochs_all.ch_names),
         "epochs_before_rejection": before,
         "epochs_kept": {name: len(epochs_all[name]) for name in cfg.conditions},
         "reject_peak_to_peak_uV": cfg.reject_peak_to_peak_uV,
-        "reference": "average (projection)",
+        "reference": "average (projection), added after bad-channel pooling",
         "stimulus_delay_s": cfg.stimulus_delay_s,
         "noise_covariance": "pre-stimulus baseline, shrunk",
     }
