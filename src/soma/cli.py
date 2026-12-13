@@ -23,6 +23,7 @@ from soma.results.cli import app as results_app
 from soma.signal.experiments import synthetic_spectrum
 from soma.source.cli import app as source_app
 from soma.sourcemap.cli import app as sourcemap_app
+from soma.validation.cli import app as validation_app
 from soma.workflow.cli import app as workflow_app
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ app.add_typer(replay_app, name="replay")
 app.add_typer(workflow_app, name="workflow")
 app.add_typer(source_app, name="source")
 app.add_typer(sourcemap_app, name="sourcemap")
+app.add_typer(validation_app, name="validate")
 app.add_typer(mri_app, name="mri")
 app.add_typer(fmri_app, name="fmri")
 app.add_typer(multimodal_app, name="multimodal")
