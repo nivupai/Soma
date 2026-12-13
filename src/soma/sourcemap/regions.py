@@ -90,7 +90,9 @@ def region_values(values: Any, vertices: list[Any], atlas: Atlas) -> dict[str, f
         if name is None:
             continue
         idx = label_indices(vertices, label)
-        out[name] = float(np.mean(values[idx])) if len(idx) else float("nan")
+        inside = np.asarray(values)[idx]
+        inside = inside[np.isfinite(inside)]
+        out[name] = float(np.mean(inside)) if len(inside) else float("nan")
     return out
 
 
@@ -126,8 +128,16 @@ def fsaverage_morph(src: Any, subject: str, subjects_dir: Path) -> Morph:
 
 
 def all_region_values(
-    values: Any, vertices: list[Any], atlases: list[Atlas], morph: Morph | None, subject: str
+    values: Any,
+    vertices: list[Any],
+    atlases: list[Atlas],
+    morph: Morph | None,
+    subject: str,
+    fill: Any = None,
 ) -> dict[str, dict[str, float]]:
+    """Region values per atlas. NaN sources (dropped by a perturbed forward model) are left
+    out of subject-space regions; the fsaverage morph needs complete data, so there they take
+    ``fill`` (the baseline values)."""
     out = {}
     morphed = None
     for atlas in atlases:
@@ -137,7 +147,10 @@ def all_region_values(
             if morph is None:
                 raise ValueError("fsaverage atlas needs a morph")
             if morphed is None:
-                morphed = morph.apply(values, vertices, subject)
+                complete = np.asarray(values, dtype=float)
+                if fill is not None:
+                    complete = np.where(np.isfinite(complete), complete, fill)
+                morphed = morph.apply(complete, vertices, subject)
             out[atlas.name] = region_values(morphed, morph.vertices_to(), atlas)
     return out
 

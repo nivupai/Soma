@@ -231,3 +231,11 @@ def test_coregister_ignores_face_points_and_reports_candidates() -> None:
     }
     assert receipt["head_shape_to_scalp_mm"]["median"] < 2.0
     assert receipt["fiducial_error_mean_mm"] < 3.0
+
+
+def test_region_values_skip_dropped_sources() -> None:
+    vertices = [np.array([0, 2, 4]), np.array([], int)]
+    labels = [mne.Label(np.array([0, 2, 4]), hemi="lh", name="cuneus-lh")]
+    atlas = Atlas("aparc", labels, "subject")
+    assert region_values(np.array([1.0, np.nan, 3.0]), vertices, atlas)["L_cuneus"] == 2.0
+    assert np.isnan(region_values(np.full(3, np.nan), vertices, atlas)["L_cuneus"])

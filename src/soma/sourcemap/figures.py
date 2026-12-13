@@ -31,6 +31,7 @@ def region_map(
     cmap: str = "YlOrRd",
     vmin: float | None = None,
     vmax: float | None = None,
+    label: str = "",
 ) -> Path | None:
     try:
         import yabplot
@@ -55,7 +56,7 @@ def region_map(
         vminmax=[lo, hi],
         nan_color=(0.85, 0.85, 0.85),
         display_type="matplotlib",
-        cbar_kwargs={"label": title},
+        cbar_kwargs={"label": label},
     )
     fig = plt.gcf()
     fig.suptitle(title, fontsize=11)
@@ -74,6 +75,7 @@ def subject_surface_map(
     title: str,
     surface: str = "inflated",
     cmap: str = "YlOrRd",
+    label: str = "",
 ) -> Path | None:
     """Per-source values painted on the subject's own surface (nearest source vertex)."""
     try:
@@ -106,9 +108,9 @@ def subject_surface_map(
         layout=(1, 4),
         figsize=(14, 3.6),
         cmap=cmap,
-        vminmax=[float(np.percentile(finite, 50)), float(np.percentile(finite, 99.5))],
+        vminmax=[float(np.nanpercentile(finite, 50)), float(np.nanpercentile(finite, 99.5))],
         display_type="matplotlib",
-        cbar_kwargs={"label": title},
+        cbar_kwargs={"label": label},
     )
     fig = plt.gcf()
     fig.suptitle(title, fontsize=11)

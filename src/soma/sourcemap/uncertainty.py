@@ -146,8 +146,8 @@ def summarise(
 
 def peak_shift_mm(baseline_values: Any, draw_values: list[Any], positions_mm: Any) -> list[float]:
     """Distance between the baseline peak source and each draw's peak source (mm)."""
-    base = positions_mm[int(np.argmax(baseline_values))]
-    return [float(np.linalg.norm(positions_mm[int(np.argmax(v))] - base)) for v in draw_values]
+    base = positions_mm[int(np.nanargmax(baseline_values))]
+    return [float(np.linalg.norm(positions_mm[int(np.nanargmax(v))] - base)) for v in draw_values]
 
 
 __all__ = [

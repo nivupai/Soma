@@ -113,7 +113,7 @@ def stage_uncertainty(
     base_values = baseline.window_values[MAP_CONDITION]
     region_draws, value_draws, receipts = [], [], []
     for k in range(cfg.draws):
-        path = folder / f"draw-{k:03d}.json"
+        path = folder / f"draw-v2-{k:03d}.json"  # v2: dropped sources are NaN
         if path.exists():
             saved = json.loads(path.read_text())
         else:
@@ -136,7 +136,7 @@ def stage_uncertainty(
                 result.window_values[MAP_CONDITION],
                 result.stcs[MAP_CONDITION].vertices,
                 base_vertices,
-                base_values,
+                np.full(len(base_values), np.nan),
             )
             saved = {
                 "values": values.tolist(),
@@ -149,7 +149,9 @@ def stage_uncertainty(
         values = np.asarray(saved["values"])
         value_draws.append(values)
         region_draws.append(
-            regions.all_region_values(values, base_vertices, atlases, morph, config.subject)
+            regions.all_region_values(
+                values, base_vertices, atlases, morph, config.subject, fill=base_values
+            )
         )
         receipts.append({k: v for k, v in saved.items() if k != "values"})
     return region_draws, value_draws, receipts
@@ -187,7 +189,7 @@ def stage_outer_skull_sensitivity(
     base_regions: dict[str, Any],
 ) -> dict[str, Any]:
     shift = config.uncertainty.outer_skull_shift_mm
-    path = config.out / "sensitivity" / f"outer-skull-{shift:+.1f}mm.json"
+    path = config.out / "sensitivity" / f"outer-skull-v2-{shift:+.1f}mm.json"
     if path.exists():
         return dict(json.loads(path.read_text()))
     log(f"Sensitivity: outer skull moved {shift:+.1f} mm")
@@ -213,9 +215,16 @@ def stage_outer_skull_sensitivity(
         result.window_values[MAP_CONDITION],
         result.stcs[MAP_CONDITION].vertices,
         base_vertices,
-        baseline.window_values[MAP_CONDITION],
+        np.full(len(baseline.window_values[MAP_CONDITION]), np.nan),
     )
-    shifted = regions.all_region_values(values, base_vertices, atlases, morph, config.subject)
+    shifted = regions.all_region_values(
+        values,
+        base_vertices,
+        atlases,
+        morph,
+        config.subject,
+        fill=baseline.window_values[MAP_CONDITION],
+    )
     out = {
         "outer_skull_shift_mm": shift,
         "nesting": nest,
@@ -294,7 +303,7 @@ def run(config: SourceMapConfig, *, make_figures: bool = True) -> dict[str, Any]
     positions = source_positions_mm(fwd_src)
     shifts = peak_shift_mm(baseline.window_values[MAP_CONDITION], value_draws, positions)
     per_source_sd = (
-        np.std(np.asarray(value_draws), axis=0, ddof=1)
+        np.nanstd(np.asarray(value_draws), axis=0, ddof=1)
         if len(value_draws) > 1
         else np.zeros(len(positions))
     )
@@ -382,14 +391,15 @@ def make_all_figures(
     for atlas, summary in region_summary.items():
         base = {k: v["baseline"] for k, v in summary.items()}
         cv = {k: v["cv"] for k, v in summary.items()}
-        confident = {
+        stable = {
             k: (v["baseline"] if v["cv"] <= 0.1 else float("nan")) for k, v in summary.items()
         }
         paths[f"map_{atlas}"] = figures.region_map(
             base,
             atlas,
             folder / f"map-{atlas}.png",
-            title=f"Faces vs scrambled, {method}, {window} ({atlas})",
+            title=f"Faces vs scrambled, {window}, {atlas}",
+            label=f"{method}",
         )
         paths[f"uncertainty_{atlas}"] = figures.region_map(
             cv,
@@ -397,13 +407,15 @@ def make_all_figures(
             folder / f"uncertainty-{atlas}.png",
             cmap="viridis",
             vmin=0.0,
-            title=f"Head-model uncertainty: SD / value over skull+scalp draws ({atlas})",
+            title=f"Head-model uncertainty over skull + scalp draws, {atlas}",
+            label="SD / value",
         )
-        paths[f"confident_{atlas}"] = figures.region_map(
-            confident,
+        paths[f"stable_{atlas}"] = figures.region_map(
+            stable,
             atlas,
-            folder / f"confident-{atlas}.png",
-            title=f"Regions whose value moves < 10 % with Soma's skull error ({atlas})",
+            folder / f"stable-{atlas}.png",
+            title=f"Stable to head-model error (SD < 10 % of value), {atlas}",
+            label=f"{method}",
         )
         paths[f"top_{atlas}"] = figures.top_regions(
             summary,
@@ -417,7 +429,8 @@ def make_all_figures(
         config.fs_subjects,
         config.subject,
         folder / "surface-map.png",
-        title=f"Faces vs scrambled, {method}, {window} (subject inflated surface)",
+        title=f"Faces vs scrambled, {window}, subject's own cortex",
+        label=f"{method}",
     )
     paths["surface_sd"] = figures.subject_surface_map(
         per_source_sd,
@@ -426,6 +439,7 @@ def make_all_figures(
         config.subject,
         folder / "surface-sd.png",
         title="Head-model SD per source",
+        label=f"SD of {method}",
         cmap="viridis",
     )
     return {k: str(v) for k, v in paths.items() if v is not None}
