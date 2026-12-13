@@ -18,7 +18,9 @@ the original MRI) and an fsaverage template warped to the digitized electrodes o
 Two things about the paper's headline 5.4 mm: it is the best of 4,800 inverse settings per
 session *chosen with the true location*, and the peak was searched only in the stimulated
 hemisphere. Here the main numbers use one fixed setting and no knowledge of the answer; an
-oracle search over a smaller grid is reported separately as ``oracle``.
+oracle search over a smaller grid is reported separately, as ``oracle`` (maximum over the whole
+window) and ``oracle-at-peak`` (added after sub-02: at one site the window maximum fell on the
+switch between the two pulse phases and gave 71 mm instead of 19 mm).
 
 Sensor noise model: the artifact is 10-1000 times the averaged EEG noise, so the misfit comes
 from the head model, not from noise. Whitening with the pre-stimulus covariance (as the paper
@@ -580,7 +582,13 @@ def localize_surface(
     n_left = int(fwd["src"][0]["nuse"])
     left = np.arange(len(positions)) < n_left
     side = left if "'" in session.site[0] else ~left  # a prime marks left-hemisphere shafts
-    best: dict[str, Any] = {"error_mm": np.inf}
+    # ``oracle`` takes each source's maximum over the whole window, so it can land on the switch
+    # between the two pulse phases; ``oracle-at-peak`` uses the instant every other method uses.
+    at_peak = int(np.argmin(np.abs(session.evoked.times - session.peak.times[0])))
+    best: dict[str, dict[str, Any]] = {
+        "oracle": {"error_mm": np.inf},
+        "oracle-at-peak": {"error_mm": np.inf},
+    }
     tried = 0
     for loose in cfg.oracle_loose:
         for depth in cfg.oracle_depth:
@@ -597,17 +605,20 @@ def localize_surface(
             )
             for (method, snr), data in maps.items():
                 tried += 1
-                where = int(np.argmax(np.where(side, data.max(axis=1), -np.inf)))
-                record = error_record(positions[where], site)
-                if record["error_mm"] < best["error_mm"]:
-                    best = {
-                        **record,
-                        "best_method": method,
-                        "best_loose": loose,
-                        "best_depth": depth,
-                        "best_snr": snr,
-                    }
-    out["oracle"] = {**best, "settings_tried": tried}
+                amplitudes = {"oracle": data.max(axis=1), "oracle-at-peak": data[:, at_peak]}
+                for name, amplitude in amplitudes.items():
+                    where = int(np.argmax(np.where(side, amplitude, -np.inf)))
+                    record = error_record(positions[where], site)
+                    if record["error_mm"] < best[name]["error_mm"]:
+                        best[name] = {
+                            **record,
+                            "best_method": method,
+                            "best_loose": loose,
+                            "best_depth": depth,
+                            "best_snr": snr,
+                        }
+    for name, record in best.items():
+        out[name] = {**record, "settings_tried": tried}
     return out
 
 

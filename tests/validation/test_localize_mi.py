@@ -155,3 +155,34 @@ def test_summary_and_spread(tmp_path: Path) -> None:
     assert summary["monte_carlo"]["dipole"]["shift_mean_mm"]["mean"] == 1.0
     assert summary["monte_carlo"]["dipole"]["error_sd_mm"]["mean"] == pytest.approx(np.sqrt(2))
     assert (tmp_path / "sessions.csv").read_text().count("\n") == 5
+
+
+def test_oracle_window_and_peak_instant_are_reported_separately(monkeypatch):
+    """A stronger wrong source at another instant moves ``oracle`` but not ``oracle-at-peak``."""
+    from types import SimpleNamespace
+
+    from soma.validation import localize_mi as module
+
+    positions = np.array([[-0.03, 0.0, 0.0], [-0.03, -0.07, 0.0], [0.03, 0.0, 0.0]])
+    # rows: site, wrong left source, right-hemisphere source (excluded by the shaft's prime)
+    window = np.array([[0.0, 5.0], [9.0, 1.0], [20.0, 20.0]])
+
+    def maps(evoked, fwd, cov, *, loose, depth, snrs, methods):
+        data = window if len(evoked.times) == 2 else window[:, 1:]
+        return {(m, snr): data for m in methods for snr in snrs}
+
+    monkeypatch.setattr(module, "distributed_peak", maps)
+    monkeypatch.setattr(module, "forward_positions", lambda fwd, head_to_mri: positions)
+    monkeypatch.setattr(module, "noise_model", lambda session, kind: None)
+    session = SimpleNamespace(
+        site=("X'1", "X'2"),
+        evoked=SimpleNamespace(times=np.array([0.0006, 0.0009])),
+        peak=SimpleNamespace(times=np.array([0.0009])),
+        noise_cov=None,
+    )
+    anatomy = SimpleNamespace(head_to_mri=None, contacts={"X'1": positions[0], "X'2": positions[0]})
+    fwd = {"src": [{"nuse": 2}, {"nuse": 1}]}
+    out = module.localize_surface(module.LocalizeConfig(), session, anatomy, fwd)
+    assert out["oracle"]["error_mm"] == pytest.approx(70.0)
+    assert out["oracle-at-peak"]["error_mm"] == pytest.approx(0.0)
+    assert out["oracle"]["settings_tried"] == 84
