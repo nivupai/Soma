@@ -69,6 +69,7 @@ SFREQ, TMIN = 8000.0, -0.25  # dataset loader of the authors (fx_bids.load_bids)
 MODELS = ("soma", "dataset", "template")
 METHODS = ("MNE", "dSPM", "eLORETA")
 EQUAL, WHITENED = "equal", "whitened"
+LOCK_YIELD_S = 40.0
 GIFTI = {"inner_skull": "inner_skull", "outer_skull": "outer_skull", "outer_scalp": "outer_skin"}
 
 
@@ -765,8 +766,11 @@ def run(
     models = tuple(models)
     for stage_draws in (0, draws) if draws else (0,):  # all point estimates before Monte Carlo
         for subject in names:
-            with heavy_lock(lock, f"localize-mi {subject} draws={stage_draws}"):
+            # Poll fast: the other batch frees the lock for only seconds between its stages.
+            with heavy_lock(lock, f"localize-mi {subject} draws={stage_draws}", poll_s=0.5):
                 run_subject(cfg, subject, draws=stage_draws, models=models)
+            if stage_draws:
+                time.sleep(LOCK_YIELD_S)  # let a job polling every 30 s take its turn
             write_summary(cfg)
     return write_summary(cfg)
 
