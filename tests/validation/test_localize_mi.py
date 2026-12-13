@@ -128,6 +128,17 @@ def test_known_dipole_is_localized_in_the_mri_frame() -> None:
     assert radius["dSPM"] < radius["eLORETA"] < radius["MNE"]
 
 
+def test_crossing_surfaces_are_separated_instead_of_failing() -> None:
+    head = sphere_head()
+    dent = head.surfaces["inner_skull"][:, 2] > 0.079
+    head.surfaces["inner_skull"][dent] *= 1.09  # through the outer skull
+    with pytest.raises(RuntimeError, match="inside"):
+        make_bem(head.surfaces, head.tris, (0.3, 0.006, 0.3))
+    _, used, gap = lm.solve_bem(lm.LocalizeConfig(), head.surfaces, head.tris)
+    assert gap > 0
+    assert np.array_equal(used["outer_scalp"], head.surfaces["outer_scalp"])
+
+
 def test_summary_and_spread(tmp_path: Path) -> None:
     def record(x: float) -> dict[str, object]:
         return {"error_mm": x, "position_mm": [x, 0.0, 0.0]}

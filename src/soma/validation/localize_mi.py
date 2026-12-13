@@ -38,6 +38,7 @@ import csv
 import json
 import re
 import time
+import traceback
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -309,6 +310,27 @@ def nest(name: str, full: dict[str, Any], tris: dict[str, Any], cfg: LocalizeCon
         outer_gap_mm=cfg.skull.outer_scalp_gap_mm,
     )
     return HeadSurfaces(name, rr, tt, {"nesting": receipt})
+
+
+def solve_bem(
+    cfg: LocalizeConfig, surfaces: dict[str, Any], tris: dict[str, Any]
+) -> tuple[Any, dict[str, Any], float]:
+    """BEM solution, re-nesting with wider gaps when triangles cross.
+
+    Nesting is enforced at vertices, so coarse triangles can still cut through the next layer
+    where bone is thin. Returns the solution, the surfaces used and the gap that worked (mm).
+    """
+    for gap in (0.0, 2.0, 3.0, 4.0):
+        used = surfaces
+        if gap:
+            used, _ = enforce_nesting(surfaces, tris, inner_gap_mm=gap, outer_gap_mm=gap)
+        try:
+            return make_bem(used, tris, cfg.conductivities), used, gap
+        except RuntimeError as error:  # MNE: "Surface ... is not completely inside surface ..."
+            if "inside" not in str(error):
+                raise
+            log(f"surfaces cross at gap {gap} mm: {error}")
+    raise RuntimeError("Head surfaces still cross with a 4 mm gap")
 
 
 def dataset_surfaces(cfg: LocalizeConfig, subject: str) -> HeadSurfaces:
@@ -672,7 +694,8 @@ def run_subject(
             continue
         head = build_surfaces(cfg, name, anatomy, info)
         log(f"{subject}: {name} head model, forward solutions")
-        bem = make_bem(head.surfaces, head.tris, cfg.conductivities)
+        bem, head.surfaces, gap = solve_bem(cfg, head.surfaces, head.tris)
+        head.receipt["widened_gap_mm"] = gap
         grid = volume_grid(head, cfg.grid_mm, cfg.mindist_mm)
         volume = solve_forward(cfg, info, trans, volume_source_space(grid), bem)
         surface = None
@@ -740,7 +763,11 @@ def run_draws(
             cfg.skull.inner_outer_gap_mm,
             cfg.skull.outer_scalp_gap_mm,
         )
-        bem = make_bem(surfaces, model.tris, cfg.conductivities)
+        try:
+            bem, surfaces, gap = solve_bem(cfg, surfaces, model.tris)
+        except RuntimeError as error:
+            _save(folder / f"draw-{k:03d}.json", {"failed": str(error), "sessions": []})
+            continue
         volume = solve_forward(cfg, info, trans, src, bem)
         rows = [
             {"run": s.run, "results": localize(cfg, s, anatomy, bem, volume, (EQUAL,))}
@@ -750,6 +777,7 @@ def run_draws(
             folder / f"draw-{k:03d}.json",
             {
                 "mean_abs_displacement_mm": nesting["mean_abs_displacement_mm"],
+                "widened_gap_mm": gap,
                 "grid_sources": int(volume["nsource"]),
                 "sessions": rows,
             },
@@ -768,7 +796,10 @@ def run(
         for subject in names:
             # Poll fast: the other batch frees the lock for only seconds between its stages.
             with heavy_lock(lock, f"localize-mi {subject} draws={stage_draws}", poll_s=0.5):
-                run_subject(cfg, subject, draws=stage_draws, models=models)
+                try:
+                    run_subject(cfg, subject, draws=stage_draws, models=models)
+                except Exception as error:  # one person must not stop the others
+                    log(f"{subject}: FAILED: {error}\n{traceback.format_exc()}")
             if stage_draws:
                 time.sleep(LOCK_YIELD_S)  # let a job polling every 30 s take its turn
             write_summary(cfg)
