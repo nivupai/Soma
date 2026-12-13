@@ -455,12 +455,26 @@ class HeadModel:
         )
 
 
-def build_head_model(config: SourceMapConfig) -> HeadModel:
-    """Run (or resume) the whole Soma head-model stage for ``config.subject``."""
+def mesh_volume_ml(mesh: Mesh) -> float:
+    t = mesh.vertices.xyz[np.asarray(mesh.faces)] * 1000
+    return float(abs(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum()) / 6000)
+
+
+def scanner_surfaces(config: SourceMapConfig) -> tuple[dict[str, Mesh], Any, Any, dict[str, Any]]:
+    """Soma surfaces in scanner RAS (needs no recon-all): meshes, prediction, disagreement.
+
+    Cached in ``headmodel/scanner-surfaces.npz`` so the long FreeSurfer/SynthSeg part runs once.
+    """
     out = config.out / "headmodel"
-    cached = out / "headmodel.npz"
+    cached = out / "scanner-surfaces.npz"
     if cached.exists():
-        return HeadModel.load(cached)
+        d = np.load(cached)
+        meshes = {
+            b: Mesh(Points(d[f"rr_{b}"], Frame.RAS), d[f"faces_{b}"], {"name": b})
+            for b in BOUNDARIES
+        }
+        model = json.loads(cached.with_suffix(".json").read_text())
+        return meshes, d["prediction"], d["disagreement"], model
     env = freesurfer_env(config.skull.freesurfer_home, config.skull.fs_license)
     name = f"{config.subject}-soma"
     crop = crop_t1(config.t1, out / "crop" / "t1-crop.nii.gz")
@@ -497,6 +511,31 @@ def build_head_model(config: SourceMapConfig) -> HeadModel:
     else:
         prediction = np.zeros(len(x))
         model = {"kind": "none: calibrated watershed only (no trained model found)"}
+    out.mkdir(parents=True, exist_ok=True)
+    arrays: dict[str, Any] = {"prediction": prediction, "disagreement": disagreement}
+    arrays.update({f"rr_{b}": meshes[b].vertices.xyz for b in BOUNDARIES})
+    arrays.update({f"faces_{b}": np.asarray(meshes[b].faces) for b in BOUNDARIES})
+    np.savez_compressed(cached, **arrays)
+    icv_ml = float((labels.array() > 0).sum() * np.prod(t1.spacing_m * 1000) / 1000)
+    model = {
+        **model,
+        "watershed_subject": str(subject_dir),
+        "t1_crop": str(crop),
+        # MRI-only QC of the M33 v2 protocol: inner-skull volume / SynthSeg intracranial volume
+        # should fall in 0.80-1.80 for the watershed to be trusted.
+        "qc_inner_volume_over_synthseg_icv": mesh_volume_ml(meshes["inner_skull"]) / icv_ml,
+    }
+    cached.with_suffix(".json").write_text(json.dumps(model, indent=2))
+    return meshes, prediction, disagreement, model
+
+
+def build_head_model(config: SourceMapConfig) -> HeadModel:
+    """Run (or resume) the whole Soma head-model stage for ``config.subject``."""
+    out = config.out / "headmodel"
+    cached = out / "headmodel.npz"
+    if cached.exists():
+        return HeadModel.load(cached)
+    meshes, prediction, disagreement, model = scanner_surfaces(config)
     recon_t1 = config.fs_subjects / config.subject / "mri" / "T1.mgz"
     surfaces_full = scanner_to_surface_ras(meshes, recon_t1)
     surfaces, tris = {}, {}
@@ -531,8 +570,6 @@ def build_head_model(config: SourceMapConfig) -> HeadModel:
         "bem_ico": config.bem.ico,
         "nesting": nesting,
         "frame": "FreeSurfer surface RAS of recon-all T1.mgz (MNE 'mri' frame), metres",
-        "watershed_subject": str(subject_dir),
-        "t1_crop": str(crop),
     }
     model_out = HeadModel(surfaces, tris, disagreement_bem, receipt)
     model_out.save(cached)
