@@ -255,7 +255,10 @@ def test_group_rescales_unequal_trial_counts(tmp_path: Path) -> None:
         summary = json.loads((folder / "summary.json").read_text())
         summary["eeg"]["epochs_kept"] = {"faces": 580, "scrambled": 290}
         (folder / "summary.json").write_text(json.dumps(summary))
-        for path in [folder / "regions-conditions.json", *(folder / "uncertainty").glob("*")]:
+        for path in [
+            folder / "regions-conditions.json",
+            *(folder / "uncertainty").glob("draw-v3-*.json"),
+        ]:
             data = json.loads(path.read_text())
             cond = data.get("condition_regions", data)
             cond["faces"]["aparc"] = {k: v * np.sqrt(2) for k, v in cond["faces"]["aparc"].items()}
