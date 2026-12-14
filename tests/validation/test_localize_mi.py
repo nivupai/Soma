@@ -186,3 +186,17 @@ def test_oracle_window_and_peak_instant_are_reported_separately(monkeypatch):
     assert out["oracle"]["error_mm"] == pytest.approx(70.0)
     assert out["oracle-at-peak"]["error_mm"] == pytest.approx(0.0)
     assert out["oracle"]["settings_tried"] == 84
+
+
+def test_run_does_points_first_then_draw_blocks_and_always_yields_the_lock(monkeypatch, tmp_path):
+    calls, naps = [], []
+    monkeypatch.setattr(lm, "run_subject", lambda cfg, s, draws, models: calls.append((draws, s)))
+    monkeypatch.setattr(lm, "write_summary", lambda cfg: {})
+    monkeypatch.setattr(lm.time, "sleep", naps.append)
+    cfg = lm.LocalizeConfig(lock_dir=tmp_path / "heavy.lock")
+    lm.run(cfg, ["sub-01", "sub-02"], draws=12)
+    assert calls == [(n, s) for n in (0, 5, 10, 12) for s in ("sub-01", "sub-02")]
+    assert naps == [lm.LOCK_YIELD_S] * 8
+    calls.clear()
+    lm.run(cfg, ["sub-01"], draws=0)
+    assert calls == [(0, "sub-01")]

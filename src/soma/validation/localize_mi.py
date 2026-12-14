@@ -74,6 +74,7 @@ MODELS = ("soma", "dataset", "template")
 METHODS = ("MNE", "dSPM", "eLORETA")
 EQUAL, WHITENED = "equal", "whitened"
 LOCK_YIELD_S = 40.0
+DRAW_BLOCK = 5  # Monte Carlo draws per turn with the heavy-job lock
 GIFTI = {"inner_skull": "inner_skull", "outer_skull": "outer_skull", "outer_scalp": "outer_skin"}
 
 
@@ -785,7 +786,8 @@ def run(
 
     lock = expand(cfg.lock_dir)
     models = tuple(models)
-    for stage_draws in (0, draws) if draws else (0,):  # all point estimates before Monte Carlo
+    # All point estimates first, then Monte Carlo in blocks (finished draws are skipped).
+    for stage_draws in (0, *range(DRAW_BLOCK, draws, DRAW_BLOCK), *((draws,) if draws else ())):
         for subject in names:
             # Poll fast: the other batch frees the lock for only seconds between its stages.
             with heavy_lock(lock, f"localize-mi {subject} draws={stage_draws}", poll_s=0.5):
@@ -793,8 +795,7 @@ def run(
                     run_subject(cfg, subject, draws=stage_draws, models=models)
                 except Exception as error:  # one person must not stop the others
                     log(f"{subject}: FAILED: {error}\n{traceback.format_exc()}")
-            if stage_draws:
-                time.sleep(LOCK_YIELD_S)  # let a job polling every 30 s take its turn
+            time.sleep(LOCK_YIELD_S)  # let a job polling every 30 s take its turn
             write_summary(cfg)
     return write_summary(cfg)
 
@@ -900,7 +901,9 @@ def write_summary(cfg: LocalizeConfig) -> dict[str, Any]:
     }
     mc = []
     for path in sorted(root.glob("sub-[0-9][0-9]/soma.json")):
-        draws = [json.loads(p.read_text()) for p in sorted((path.parent / "draws").glob("draw-*"))]
+        draws = [
+            json.loads(p.read_text()) for p in sorted((path.parent / "draws").glob("draw-*.json"))
+        ]
         methods = ("dipole", *(f"volume-{m}" for m in METHODS))
         mc.extend(spread(json.loads(path.read_text())["sessions"], draws, methods))
     if mc:
