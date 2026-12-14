@@ -1,0 +1,22 @@
+# Confirmation run: same as sourcemap-ds000117-group.yaml, but each subject averages the same
+# number of face and scrambled trials (random subset of faces). Reuses the FreeSurfer recons.
+#   SOMA_CHECKOUT=$PWD soma sourcemap batch --config configs/sourcemap-ds000117-group-equal.yaml --no-group
+bids_root: /Volumes/YOTUO/soma-data/ds000117
+subjects_dir: /Volumes/YOTUO/soma-data/ds000117/derivatives/freesurfer
+output: /Volumes/YOTUO/soma-data/ds000117/soma-sourcemap-group-equal
+skull:
+  fold_models:
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-A.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-B.pkl
+    - ${SOMA_CHECKOUT}/reports/milestone33/skull-improve/models/ideas-fold-C.pkl
+  fallback_model: ${SOMA_CHECKOUT}/reports/milestone33/skull-dev-crop/refine-model-v3.2-final.pkl
+eeg:
+  runs: [1, 2, 3, 4, 5, 6]
+  equalize_contrast_counts: true
+inverse:
+  method: dSPM
+  window_s: [0.13, 0.20]
+regions:
+  atlases: [aparc, schaefer200, schaefer400]
+uncertainty:
+  draws: 10
