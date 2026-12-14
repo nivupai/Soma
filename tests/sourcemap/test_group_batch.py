@@ -208,7 +208,9 @@ def test_batch_defers_subject_whose_recon_runs_elsewhere(monkeypatch, tmp_path) 
 
     threading.Thread(target=release_later).start()
     monkeypatch.setattr(batch, "heavy_lock", _fast(batch.heavy_lock))
-    batch.run_batch(cfg, ["sub-01", "sub-02", "sub-03"], lock_dir=tmp_path / "heavy", group=False)
+    batch.run_batch(
+        cfg, ["sub-01", "sub-02", "sub-03"], lock_dir=tmp_path / "heavy", group=False, isolate=False
+    )
     # sub-02 is skipped first, the others run, then sub-02 is done once the worker lets go
     assert log == [
         "recon sub-01",
@@ -271,3 +273,10 @@ def test_group_rescales_unequal_trial_counts(tmp_path: Path) -> None:
     scale = fixed["atlases"]["aparc"]["trial_count_scaling"]["sub-01"]
     assert scale["faces"] == pytest.approx(np.sqrt(0.5)) and scale["scrambled"] == 1.0
     assert (tmp_path / "raw" / "group.json").exists()
+
+
+def test_run_isolated_reports_a_failing_child(tmp_path: Path) -> None:
+    # no T1 or EEG exists here, so the child pipeline fails; the parent must raise, not hang
+    cfg = load_config(None, bids_root=str(tmp_path), output=str(tmp_path / "out"), subject="sub-01")
+    with pytest.raises(RuntimeError, match="exited with"):
+        batch.run_isolated(cfg, make_figures=False)

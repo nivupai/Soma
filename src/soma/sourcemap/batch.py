@@ -278,6 +278,27 @@ def run_recon_worker(
     return status
 
 
+def _run_child(config: SourceMapConfig, make_figures: bool) -> None:
+    from soma.sourcemap.pipeline import run
+
+    run(config, make_figures=make_figures)
+
+
+def run_isolated(config: SourceMapConfig, make_figures: bool) -> dict[str, Any]:
+    """Run one subject's pipeline in a fresh (spawned) process and return its summary."""
+    import multiprocessing
+
+    process = multiprocessing.get_context("spawn").Process(
+        target=_run_child, args=(config, make_figures)
+    )
+    process.start()
+    process.join()
+    if process.exitcode != 0:
+        raise RuntimeError(f"pipeline process for {config.subject} exited with {process.exitcode}")
+    summary: dict[str, Any] = json.loads((config.out / "summary.json").read_text())
+    return summary
+
+
 # --- the batch -----------------------------------------------------------------------------
 
 
@@ -291,7 +312,10 @@ def run_batch(
     recon_extra: str = "-no-v8",
     make_figures: bool = True,
     group: bool = True,
+    isolate: bool = True,
 ) -> dict[str, Any]:
+    """``isolate`` runs each subject's pipeline in a fresh process, so memory held by MNE and
+    the plotting libraries is returned between subjects (a long batch otherwise grows)."""
     from soma.sourcemap.pipeline import run
 
     root = expand(config.output)
@@ -337,7 +361,11 @@ def run_batch(
             save(subject, step="pipeline")
             with heavy_lock(lock, f"sourcemap pipeline {subject}"):
                 log(f"{subject}: source-map pipeline")
-                summary = run(cfg, make_figures=make_figures)
+                summary = (
+                    run_isolated(cfg, make_figures)
+                    if isolate
+                    else run(cfg, make_figures=make_figures)
+                )
             save(subject, step="done", wall_min=round(summary["wall_s"] / 60, 1))
         except Exception as error:  # noqa: BLE001 (record and move on to the next subject)
             log(f"{subject}: FAILED: {error}")
@@ -374,6 +402,7 @@ __all__ = [
     "recon_done",
     "recon_lock",
     "run_batch",
+    "run_isolated",
     "run_recon_worker",
     "s3_list",
     "wanted",
