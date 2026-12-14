@@ -14,6 +14,14 @@ zero; the paired condition difference can. P values come from an exact sign-flip
 test (2^n flips for n <= 16 subjects, else random flips), family-wise corrected with the max-|t|
 distribution and also FDR corrected (Benjamini-Hochberg).
 
+Trial counts: dSPM divides by the noise of the average, which shrinks with sqrt(trials), so a
+condition with more trials gets larger dSPM values everywhere (ds000117 has about twice as many
+face as scrambled trials). Unless the subject's run already equalised the counts, each
+condition's values are rescaled to the smaller count of the pair: value * sqrt(n_min / n). This
+is exact for the signal part (MNE scales noise and source covariances together, so only the
+dSPM normaliser changes). The condition with fewer trials keeps a higher noise floor in the
+magnitude, which makes this direction of the test (more trials vs fewer) conservative.
+
 Head-model uncertainty: the same test is repeated once per head-model draw, using every
 subject's draw ``k``. Each region then reports how often it stays significant and how much
 its t value moves.
@@ -37,6 +45,15 @@ class SubjectRegions:
     conditions: dict[str, dict[str, dict[str, float]]]  # condition -> atlas -> region -> value
     draws: list[dict[str, dict[str, dict[str, float]]]]  # per draw, as ``conditions``
     summary: dict[str, Any]
+
+    def count_scale(self, condition: str) -> float:
+        """Factor that puts this condition's dSPM on the smaller trial count of the contrast."""
+        eeg = self.summary.get("eeg", {})
+        kept = eeg.get("epochs_kept") or {}
+        if eeg.get("contrast_counts_equalized") or not all(c in kept for c in CONTRAST):
+            return 1.0
+        n_min = min(kept[c] for c in CONTRAST)
+        return float(np.sqrt(n_min / kept[condition])) if kept[condition] else 1.0
 
 
 def load_subject(folder: Path) -> SubjectRegions | None:
@@ -131,10 +148,17 @@ def complete_names(rows: list[dict[str, float]]) -> list[str]:
     return sorted(n for n in names if all(np.isfinite(r[n]) for r in rows))
 
 
-def group_atlas(subjects: list[SubjectRegions], atlas: str, alpha: float = 0.05) -> dict[str, Any]:
+def group_atlas(
+    subjects: list[SubjectRegions], atlas: str, alpha: float = 0.05, equalize: bool = True
+) -> dict[str, Any]:
     a, b = CONTRAST
-    cond_a = [s.conditions[a][atlas] for s in subjects]
-    cond_b = [s.conditions[b][atlas] for s in subjects]
+
+    def scaled(s: SubjectRegions, values: dict[str, float], condition: str) -> dict[str, float]:
+        f = s.count_scale(condition) if equalize else 1.0
+        return {k: v * f for k, v in values.items()}
+
+    cond_a = [scaled(s, s.conditions[a][atlas], a) for s in subjects]
+    cond_b = [scaled(s, s.conditions[b][atlas], b) for s in subjects]
     contrast = [s.contrast[atlas] for s in subjects]
     names = complete_names(cond_a + cond_b + contrast)
     diffs = region_matrix(cond_a, names) - region_matrix(cond_b, names)
@@ -145,8 +169,8 @@ def group_atlas(subjects: list[SubjectRegions], atlas: str, alpha: float = 0.05)
     n_draws = min((len(s.draws) for s in subjects), default=0)
     draw_t, draw_sig_fwe, draw_sig_fdr = [], [], []
     for k in range(n_draws):
-        da = region_matrix([s.draws[k][a][atlas] for s in subjects], names)
-        db = region_matrix([s.draws[k][b][atlas] for s in subjects], names)
+        da = region_matrix([scaled(s, s.draws[k][a][atlas], a) for s in subjects], names)
+        db = region_matrix([scaled(s, s.draws[k][b][atlas], b) for s in subjects], names)
         res = permutation_test(da - db, flips)
         draw_t.append(res["t"])
         draw_sig_fwe.append(res["p_fwe"] < alpha)
@@ -182,6 +206,10 @@ def group_atlas(subjects: list[SubjectRegions], atlas: str, alpha: float = 0.05)
         "n_flips": int(flips.shape[0]),
         "n_draws": n_draws,
         "alpha": alpha,
+        "trial_count_scaling": {
+            s.subject: {c: s.count_scale(c) if equalize else 1.0 for c in CONTRAST}
+            for s in subjects
+        },
     }
 
 
@@ -207,7 +235,12 @@ def subject_qc(s: SubjectRegions) -> dict[str, Any]:
 
 
 def run_group(
-    output_root: Path, subjects: list[str], atlases: list[str], alpha: float = 0.05
+    output_root: Path,
+    subjects: list[str],
+    atlases: list[str],
+    alpha: float = 0.05,
+    equalize: bool = True,
+    folder_name: str = "group",
 ) -> dict[str, Any]:
     loaded, missing = [], []
     for subject in subjects:
@@ -223,10 +256,13 @@ def run_group(
         "missing": missing,
         "test": "paired faces vs scrambled region source strength, exact sign-flip "
         "permutation (max-|t| FWER and BH-FDR), repeated over head-model draws",
-        "atlases": {a: group_atlas(loaded, a, alpha) for a in atlases},
+        "trial_counts": "rescaled to the smaller count per subject (sqrt(n_min / n))"
+        if equalize
+        else "as run",
+        "atlases": {a: group_atlas(loaded, a, alpha, equalize) for a in atlases},
         "qc": [subject_qc(s) for s in loaded],
     }
-    folder = output_root / "group"
+    folder = output_root / folder_name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "group.json").write_text(json.dumps(result, indent=1, default=_json_default))
     return result

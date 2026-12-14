@@ -72,6 +72,9 @@ class EegConfig:
     )
     bad_channel_z: float = 5.0
     eog_regression: bool = True
+    # randomly drop trials so both contrast conditions average the same number (dSPM scales
+    # with sqrt(trials), so unequal counts bias a faces vs scrambled comparison)
+    equalize_contrast_counts: bool = False
 
 
 @dataclass(frozen=True)

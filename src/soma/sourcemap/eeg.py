@@ -226,8 +226,10 @@ def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
     noise_cov = mne.compute_covariance(
         epochs_all, tmax=0.0, method="shrunk", rank="info", verbose="ERROR"
     )
-    evokeds = {name: epochs_all[name].average() for name in cfg.conditions}
     first, second = cfg.contrast
+    if cfg.equalize_contrast_counts:
+        epochs_all.equalize_event_counts([first, second], method="random", random_state=0)
+    evokeds = {name: epochs_all[name].average() for name in cfg.conditions}
     evokeds["contrast"] = mne.combine_evoked([evokeds[first], evokeds[second]], weights=[1, -1])
     evokeds["contrast"].comment = f"{first} - {second}"
     receipt = {
@@ -236,6 +238,7 @@ def prepare_eeg(bids: Path, subject: str, cfg: EegConfig) -> EegResult:
         "n_eeg_channels_used": len(epochs_all.ch_names),
         "epochs_before_rejection": before,
         "epochs_kept": {name: len(epochs_all[name]) for name in cfg.conditions},
+        "contrast_counts_equalized": cfg.equalize_contrast_counts,
         "reject_peak_to_peak_uV": cfg.reject_peak_to_peak_uV,
         "reference": "average (projection), added after bad-channel pooling",
         "stimulus_delay_s": cfg.stimulus_delay_s,

@@ -75,7 +75,7 @@ def _subject(root: Path, name: str, effect: float, rng: np.random.Generator, dra
         json.dumps(
             {
                 "readiness": "NOT_READY",
-                "eeg": {"n_eeg_channels_used": 69, "epochs_kept": {"faces": 190}},
+                "eeg": {"n_eeg_channels_used": 69, "epochs_kept": {"faces": 190, "scrambled": 190}},
                 "coregistration": {"chosen": "icp", "fiducial_error_mean_mm": 4.0},
                 "inverse": {"contrast_peak": {"time_s": 0.16}},
             }
@@ -243,3 +243,28 @@ def _fast(original):
         return original(lock_dir, job, 0.05, wait=wait)
 
     return wrapper
+
+
+def test_group_rescales_unequal_trial_counts(tmp_path: Path) -> None:
+    """No real effect, but faces averaged twice as many trials: dSPM is sqrt(2) larger."""
+    rng = np.random.default_rng(3)
+    names = [f"sub-{i:02d}" for i in range(1, 11)]
+    for name in names:
+        _subject(tmp_path, name, effect=0.0, rng=rng, draws=2)
+        folder = tmp_path / name
+        summary = json.loads((folder / "summary.json").read_text())
+        summary["eeg"]["epochs_kept"] = {"faces": 580, "scrambled": 290}
+        (folder / "summary.json").write_text(json.dumps(summary))
+        for path in [folder / "regions-conditions.json", *(folder / "uncertainty").glob("*")]:
+            data = json.loads(path.read_text())
+            cond = data.get("condition_regions", data)
+            cond["faces"]["aparc"] = {k: v * np.sqrt(2) for k, v in cond["faces"]["aparc"].items()}
+            path.write_text(json.dumps(data))
+    raw = group.run_group(tmp_path, names, ["aparc"], equalize=False, folder_name="raw")
+    fixed = group.run_group(tmp_path, names, ["aparc"])
+    raw_sig = [n for n, v in raw["atlases"]["aparc"]["regions"].items() if v["p_fwe"] < 0.05]
+    fixed_sig = [n for n, v in fixed["atlases"]["aparc"]["regions"].items() if v["p_fwe"] < 0.05]
+    assert len(raw_sig) >= 3 and fixed_sig == []
+    scale = fixed["atlases"]["aparc"]["trial_count_scaling"]["sub-01"]
+    assert scale["faces"] == pytest.approx(np.sqrt(0.5)) and scale["scrambled"] == 1.0
+    assert (tmp_path / "raw" / "group.json").exists()

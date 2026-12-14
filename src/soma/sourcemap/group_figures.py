@@ -15,8 +15,9 @@ def _t_bars(atlas_result: dict[str, Any], path: Path, title: str, n: int = 20) -
     items = sorted(regions.items(), key=lambda kv: abs(kv[1]["t"]), reverse=True)[:n][::-1]
     names = [k for k, _ in items]
     t = np.array([v["t"] for _, v in items])
-    lo = np.array([v.get("t_draw_min", v["t"]) for _, v in items])
-    hi = np.array([v.get("t_draw_max", v["t"]) for _, v in items])
+    # the baseline t can sit outside the range over draws, so widen the range to include it
+    lo = np.minimum(np.array([v.get("t_draw_min", v["t"]) for _, v in items]), t)
+    hi = np.maximum(np.array([v.get("t_draw_max", v["t"]) for _, v in items]), t)
     fwe = [v["p_fwe"] < atlas_result["alpha"] for _, v in items]
     colours = ["#c0392b" if s else "#95a5a6" for s in fwe]
     fig, ax = plt.subplots(figsize=(7.5, 0.3 * len(names) + 1.4))

@@ -114,6 +114,10 @@ def group_command(
     config: Annotated[Path | None, typer.Option(help="YAML config")] = None,
     subjects: Annotated[str, typer.Option(help="Comma list or range")] = "1-16",
     figures: Annotated[bool, typer.Option(help="Render figures")] = True,
+    equalize: Annotated[
+        bool, typer.Option(help="Rescale dSPM to equal trial counts per subject")
+    ] = True,
+    name: Annotated[str, typer.Option(help="Output folder under the output root")] = "group",
 ) -> None:
     """Group test over the subjects that have finished (needs at least 3)."""
     from soma.sourcemap.config import expand, load_config
@@ -122,9 +126,15 @@ def group_command(
 
     cfg = load_config(config)
     root = expand(cfg.output)
-    result = run_group(root, parse_subjects(subjects), list(cfg.regions.atlases))
+    result = run_group(
+        root,
+        parse_subjects(subjects),
+        list(cfg.regions.atlases),
+        equalize=equalize,
+        folder_name=name,
+    )
     if figures:
-        group_figures(result, root / "group" / "figures", cfg)
+        group_figures(result, root / name / "figures", cfg)
     typer.echo(
         json.dumps(
             {
